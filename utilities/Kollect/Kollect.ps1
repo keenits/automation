@@ -78,6 +78,32 @@ $ports = @{}
 Get-PrinterPort -ErrorAction SilentlyContinue | ForEach-Object { $ports[$_.Name] = $_.PrinterHostAddress }
 $localPrinters = Get-Printer -ErrorAction SilentlyContinue
 
+# Monitors (machine-wide): model, serial, connection type, adapter
+$types = @{ 0='VGA'; 4='DVI'; 5='HDMI'; 6='LVDS (internal)'; 10='DisplayPort'; 11='DisplayPort (internal)'
+            15='Miracast (wireless)'; 16='USB display'; -2147483648='Internal panel' }
+$ids = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue
+$monitors = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue | ForEach-Object {
+    $c  = $_
+    $id = $ids | Where-Object InstanceName -eq $c.InstanceName
+    $pnpId    = $c.InstanceName -replace '_\d+$', ''
+    $parent   = (Get-PnpDeviceProperty -InstanceId $pnpId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue).Data
+    $adapter  = if ($parent) { (Get-PnpDevice -InstanceId $parent -ErrorAction SilentlyContinue).FriendlyName }
+    $reported = if ($types.ContainsKey([int]$c.VideoOutputTechnology)) { $types[[int]$c.VideoOutputTechnology] } else { "Other ($($c.VideoOutputTechnology))" }
+    $conn = $reported; $note = ''
+    if ($parent -like 'USB\*' -or $adapter -match 'USB|DisplayLink') {
+        $conn = 'USB'
+        $note = "Not HDMI or DisplayPort from the computer; likely connection is USB through $adapter (driver reports $reported)"
+    }
+    [pscustomobject]@{
+        Monitor    = (-join [char[]]($id.UserFriendlyName | Where-Object { $_ }))
+        Maker      = (-join [char[]]($id.ManufacturerName | Where-Object { $_ }))
+        Serial     = (-join [char[]]($id.SerialNumberID   | Where-Object { $_ }))
+        Connection = $conn
+        Adapter    = $adapter
+        Note       = $note
+    }
+}
+
 # Scanners and other imaging devices (machine-wide)
 $scanners = Get-CimInstance Win32_PnPEntity -Filter "PNPClass='Image'" -ErrorAction SilentlyContinue |
     Select-Object Name, Manufacturer, Status, PNPDeviceID
@@ -136,6 +162,10 @@ foreach ($p in $profiles) {
 
     # Mapped drives
     Export-UserKey $sid 'Network' "$out\Network.reg"
+    $drives = Get-ChildItem "$hive\Network" -ErrorAction SilentlyContinue | ForEach-Object {
+        [pscustomobject]@{ Drive = "$($_.PSChildName.ToUpper()):"; Path = (Get-ItemProperty $_.PSPath).RemotePath }
+    }
+    if ($drives) { $drives | Export-Csv "$out\MappedDrives.csv" -NoTypeInformation }
 
     # Printers (reference only)
     $default = ((Get-ItemProperty "$hive\Software\Microsoft\Windows NT\CurrentVersion\Windows" -ErrorAction SilentlyContinue).Device -split ',')[0]
@@ -174,6 +204,9 @@ foreach ($p in $profiles) {
         $folderRows | Export-Csv "$out\Folders.csv" -NoTypeInformation
     }
 
+    # Monitors (reference only)
+    if ($monitors) { $monitors | Export-Csv "$out\Monitors.csv" -NoTypeInformation }
+
     # Scanners (reference only)
     if ($scanners) { $scanners | Export-Csv "$out\Scanners.csv" -NoTypeInformation }
 
@@ -183,12 +216,18 @@ foreach ($p in $profiles) {
         $olProf = ($key.Name -split '\\Profiles\\')[1].Split('\')[0]
         $pst    = $key.GetValue('001f6700')
         if ($pst -is [byte[]]) {
-            [pscustomobject]@{ OutlookProfile = $olProf; Type = 'PST file'; Value = [Text.Encoding]::Unicode.GetString($pst).TrimEnd([char]0) }
+            $pstPath = [Text.Encoding]::Unicode.GetString($pst).TrimEnd([char]0)
+            $pstFile = Get-Item -LiteralPath $pstPath -ErrorAction SilentlyContinue
+            [pscustomobject]@{
+                OutlookProfile = $olProf; Type = 'PST file'; Value = $pstPath
+                SizeMB   = if ($pstFile) { [math]::Round($pstFile.Length / 1MB, 1) } else { 'Not found' }
+                Location = if ($pstPath -like '*OneDrive*') { 'OneDrive' } elseif ($pstPath -like '\\*') { 'Network' } else { 'Local' }
+            }
         }
         if ($key.Name -like '*\9375CFF0413111d3B88A00104B2A6676\*') {
             $acct = $key.GetValue('Account Name')
             if ($acct -is [byte[]]) { $acct = [Text.Encoding]::Unicode.GetString($acct).TrimEnd([char]0) }
-            if ($acct) { [pscustomobject]@{ OutlookProfile = $olProf; Type = 'Account'; Value = $acct } }
+            if ($acct) { [pscustomobject]@{ OutlookProfile = $olProf; Type = 'Account'; Value = $acct; SizeMB = ''; Location = '' } }
         }
     }
     if ($olRows) { $olRows | Sort-Object OutlookProfile, Type, Value -Unique | Export-Csv "$out\Outlook.csv" -NoTypeInformation }
@@ -375,11 +414,13 @@ foreach ($p in $profiles) {
     $csvList = [ordered]@{
         'Installed apps'                  = 'InstalledApps.csv'
         'Printers'                        = 'Printers.csv'
+        'Monitors'                        = 'Monitors.csv'
         'Scanners'                        = 'Scanners.csv'
         'Outlook (PST files and accounts)'= 'Outlook.csv'
         'OneDrive accounts'               = 'OneDrive.csv'
         'SharePoint libraries'            = 'SharePoint.csv'
         'Known folders'                   = 'Folders.csv'
+        'Mapped drives'                   = 'MappedDrives.csv'
         'Wi-Fi networks'                  = 'WiFi.csv'
         'Browser extensions'              = 'Extensions.csv'
         'Per-user fonts'                  = 'Fonts.csv'
@@ -398,9 +439,39 @@ foreach ($p in $profiles) {
         [pscustomobject]@{ Item = $k; Status = if (Test-Path "$out\$($restoreItems[$k])") { 'Collected' } else { 'Not found' } }
     }
     $counts = ($lists.Keys | ForEach-Object { "$_`: $($lists[$_].Count)" }) -join ' | '
+
+    # Heads up: things a tech should act on, pulled from the lists above
+    $heads = @()
+    foreach ($f in $lists['Known folders'] | Where-Object { $_.OneDrive -ne 'True' -and [int]$_.Files -gt 0 }) {
+        $heads += "$($f.Folder): $($f.SizeMB) MB in $($f.Files) files is NOT in OneDrive ($($f.Path)); copy it separately"
+    }
+    $psts = @($lists['Outlook (PST files and accounts)'] | Where-Object { $_.Type -eq 'PST file' })
+    if ($psts.Count) {
+        $heads += "$($psts.Count) PST file(s) attached in Outlook: " + (($psts | ForEach-Object { "$($_.Value) ($($_.SizeMB) MB, $($_.Location))" }) -join '; ')
+    }
+    $pwm = @($lists['Browser extensions'] | Where-Object { $_.Name -match 'Bitwarden|LastPass|1Password|Dashlane|Keeper|NordPass|RoboForm|Proton Pass|Enpass|Zoho Vault|KeePass|Password Manager' } |
+        ForEach-Object { "$($_.Name) ($($_.Browser))" } | Sort-Object -Unique)
+    if ($pwm.Count) { $heads += "Password manager extension(s): $($pwm -join ', '). User will need to sign back in" }
+    $mons = @($lists['Monitors'])
+    if ($mons.Count) {
+        $byConn = ($mons | Group-Object Connection | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
+        $heads += "$($mons.Count) monitor(s): $byConn"
+    }
+    $defPrn = @($lists['Printers'] | Where-Object { $_.Default -eq 'True' -and $_.Type -eq 'Local' })
+    foreach ($dp in $defPrn) {
+        if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the new machine" }
+        else          { $heads += "Default printer '$($dp.Name)' is locally attached (port $($dp.Port)); the device and driver need moving" }
+    }
+    $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' })
+    if ($userApps.Count) {
+        $heads += "$($userApps.Count) app(s) installed only for this user (reinstall under their account): " + (($userApps | Select-Object -ExpandProperty DisplayName) -join ', ')
+    }
+    if ($heads) { $heads | Set-Content "$out\HeadsUp.txt" }   # travels in the zip for Konnect
+    if (-not $heads) { $heads = @('Nothing flagged') }
     $body  = "<h1>Kollect: $(ConvertTo-HtmlText $user)</h1>"
     $body += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
     $body += '<h2>To do before retiring this device</h2>' + (ConvertTo-HtmlList $ToDoBeforeRetire 'warn')
+    $body += '<h2>Heads up</h2>' + (ConvertTo-HtmlList $heads 'warn')
     $body += '<h2>At a glance</h2><p>' + (ConvertTo-HtmlText $counts) + '</p>'
     $body += '<h2>Collected for restore</h2>' + ((($restoreRows | ConvertTo-Html -Fragment) -join '') -replace '<td>Not found</td>', '<td class="notfound">Not found</td>')
     $body += '<h2>Reference lists</h2>'
