@@ -79,8 +79,9 @@ Get-PrinterPort -ErrorAction SilentlyContinue | ForEach-Object { $ports[$_.Name]
 $localPrinters = Get-Printer -ErrorAction SilentlyContinue
 
 # Monitors (machine-wide): model, serial, connection type, adapter
-$types = @{ 0='VGA'; 4='DVI'; 5='HDMI'; 6='LVDS (internal)'; 10='DisplayPort'; 11='DisplayPort (internal)'
-            15='Miracast (wireless)'; 16='USB display'; -2147483648='Internal panel' }
+# Keys are strings: the internal-panel code (0x80000000) doesn't fit a 32-bit signed integer
+$types = @{ '0'='VGA'; '4'='DVI'; '5'='HDMI'; '6'='LVDS (internal)'; '10'='DisplayPort'; '11'='DisplayPort (internal)'
+            '15'='Miracast (wireless)'; '16'='USB display'; '2147483648'='Internal panel' }
 $ids = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue
 $monitors = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue | ForEach-Object {
     $c  = $_
@@ -88,7 +89,8 @@ $monitors = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionP
     $pnpId    = $c.InstanceName -replace '_\d+$', ''
     $parent   = (Get-PnpDeviceProperty -InstanceId $pnpId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue).Data
     $adapter  = if ($parent) { (Get-PnpDevice -InstanceId $parent -ErrorAction SilentlyContinue).FriendlyName }
-    $reported = if ($types.ContainsKey([int]$c.VideoOutputTechnology)) { $types[[int]$c.VideoOutputTechnology] } else { "Other ($($c.VideoOutputTechnology))" }
+    $vot      = "$($c.VideoOutputTechnology)"
+    $reported = if ($types.ContainsKey($vot)) { $types[$vot] } else { "Other ($vot)" }
     $conn = $reported; $note = ''
     if ($parent -like 'USB\*' -or $adapter -match 'USB|DisplayLink') {
         $conn = 'USB'
