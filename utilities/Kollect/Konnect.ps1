@@ -278,6 +278,9 @@ Write-Host ''
 # Tech notes from the old machine (Notes_<user>.txt or Notes.txt next to the zip; # lines ignored)
 $notesFile = @("$Source\Notes_$sourceName.txt", "$Source\Notes.txt") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $Notes = @()
+# Heads up items from Kollect (old machine)
+$HeadsUp = @()
+if (Test-Path "$in\HeadsUp.txt") { $HeadsUp = @(Get-Content "$in\HeadsUp.txt" | Where-Object { $_.Trim() }) }
 if ($notesFile) { $Notes = @(Get-Content $notesFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) }
 if ($Notes.Count) {
     Write-Host '  Tech notes from the old machine:' -ForegroundColor Yellow
@@ -322,6 +325,7 @@ if ($choices) {
 Write-Log "Restoring $in to $profilePath ($account, $sid)"
 if ($Skipped.Count) { Write-Log "Skipped by tech: $($Skipped -join ', ')" }
 foreach ($n in $Notes) { Write-Log "  MANUAL: Tech note: $n" }
+foreach ($h in $HeadsUp) { Write-Log "  MANUAL: From Kollect: $h" }
 
 # Browsers must be closed to replace bookmark files
 Stop-Process -Name msedge, chrome, firefox -Force -ErrorAction SilentlyContinue
@@ -493,7 +497,7 @@ if (Test-Path "$in\OfficeUI") {
 # Force-kill Explorer so it reloads pins without saving its current state; Winlogon restarts it
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 
-Write-Log "  MANUAL: Review InstalledApps.csv, Printers.csv, Scanners.csv, Outlook.csv, Folders.csv, OneDrive.csv, SharePoint.csv, WiFi.csv and Extensions.csv in $in"
+Write-Log "  MANUAL: Review InstalledApps.csv, Printers.csv, Scanners.csv, Monitors.csv, MappedDrives.csv, Outlook.csv, Folders.csv, OneDrive.csv, SharePoint.csv, WiFi.csv and Extensions.csv in $in"
 Write-Log '  MANUAL: Sign out and back in to apply mapped drives, wallpaper, theme and fonts'
 if (-not $Notes.Count) {
     Write-Log '  MANUAL: No notes file found. Third Wall / AutoElevate: recreate any exceptions or rules this user had on the old device, if needed'
@@ -528,6 +532,7 @@ $summary | Set-Content $summaryFile
 $rBody  = "<h1>Konnect: $(ConvertTo-HtmlText $sourceName) to $(ConvertTo-HtmlText $account)</h1>"
 $rBody += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Profile: $(ConvertTo-HtmlText $profilePath) | Restored: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
 if (Test-Path "$in\Kollect_$sourceName.html") { $rBody += "<p><a href=""$(ConvertTo-HtmlText "$sourceName/Kollect_$sourceName.html")"">Original Kollect report</a></p>" }
+$rBody += '<h2>Heads up from the old machine</h2>' + (ConvertTo-HtmlList $HeadsUp 'warn')
 $rBody += '<h2>Readiness warnings</h2>' + (ConvertTo-HtmlList $Readiness 'warn')
 $rBody += '<h2>To do</h2>' + (ConvertTo-HtmlList $ToDo 'warn')
 $rBody += '<h2>Restored</h2>' + (ConvertTo-HtmlList $Restored)
