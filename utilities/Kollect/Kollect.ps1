@@ -122,6 +122,38 @@ $wifi = netsh wlan show profiles 2>$null | Select-String 'All User Profile\s+:\s
 $sageCfg    = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\ACCPAC International, Inc.\ACCPAC\Configuration' -ErrorAction SilentlyContinue
 $sageShared = if ($sageCfg) { ($sageCfg.PSObject.Properties | Where-Object { $_.Name -like 'Shared*Data' } | Select-Object -First 1).Value }
 
+# App install list from the repo (which apps install via ImmyBot, Automate or manually); section skipped if unavailable
+$AppListUrl = 'https://raw.githubusercontent.com/keenits/automation/main/utilities/Kollect/ImmyApps.csv'
+[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+try   { $appList = @((Invoke-WebRequest "$AppListUrl`?t=$(Get-Date -Format yyyyMMddHHmmss)" -UseBasicParsing -ErrorAction Stop).Content | ConvertFrom-Csv) }
+catch { $appList = $null; Write-Log "WARNING: could not download the app list ($AppListUrl); app install section skipped" }
+
+# Matches a user's installed apps against the app list and picks the ImmyBot entry (by year or version where needed)
+function Get-AppInstallPlan ($Apps) {
+    $rows = foreach ($a in $appList) {
+        foreach ($i in $Apps) {
+            $m = [regex]::Match("$($i.DisplayName)", $a.MatchPattern)
+            if (-not $m.Success) { continue }
+            $action = $a.Action; $immy = $a.ImmyName; $notes = $a.Notes
+            if ($a.VersionFrom) {
+                $v = if ($a.VersionFrom -eq 'Name') { $m.Groups[$m.Groups.Count - 1].Value } else { ("$($i.DisplayVersion)" -split '\.')[0] }
+                if ($a.VersionMap) {
+                    $map = @{}; foreach ($pair in $a.VersionMap -split ';') { $k, $val = $pair -split '=', 2; $map[$k] = $val }
+                    $v = if ($map.ContainsKey("$v")) { $map["$v"] } else { '' }
+                }
+                $immy = $a.ImmyName -split ';' | Where-Object { $v -and $_ -like "* $v" } | Select-Object -First 1
+                if (-not $immy) { $action = 'Manual'; $notes = (@('This version is not in ImmyBot') + @($a.Notes | Where-Object { $_ })) -join '. ' }
+            }
+            [pscustomobject]@{ App = $a.App; Installed = "$($i.DisplayName) $($i.DisplayVersion)".Trim(); Action = $action; ImmyName = $immy; Notes = $notes }
+        }
+    }
+    # One row per app to install (an app can be listed under machine and user scope)
+    $rows | Group-Object Action, App, ImmyName | ForEach-Object {
+        $f = $_.Group[0]
+        [pscustomobject]@{ App = $f.App; Installed = (@($_.Group.Installed) | Sort-Object -Unique) -join '; '; Action = $f.Action; ImmyName = $f.ImmyName; Notes = $f.Notes }
+    } | Sort-Object Action, App, ImmyName
+}
+
 # ---- User profiles (domain S-1-5-21 and Entra S-1-12-1) ----
 $profiles = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' |
     Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } |
@@ -429,6 +461,27 @@ foreach ($p in $profiles) {
     }
     $lists = [ordered]@{}
     foreach ($k in $csvList.Keys) { $lists[$k] = if (Test-Path "$out\$($csvList[$k])") { @(Import-Csv "$out\$($csvList[$k])") } else { @() } }
+
+    # Apps to install on the new workstation (only apps on the old machine that are on the app list)
+    $appHtml = '<h2>Apps to install on the new workstation</h2>'
+    if ($null -eq $appList) {
+        $appHtml += '<p>App list unavailable when this ran; check Installed apps below.</p>'
+    } else {
+        $plan = @(Get-AppInstallPlan $lists['Installed apps'])
+        if ($plan.Count) { $plan | Export-Csv "$out\AppInstall.csv" -NoTypeInformation }
+        $fmt = { param($r, $name) "$name (old machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) }
+        $immyApps   = @($plan | Where-Object Action -eq 'Immy')
+        $autoApps   = @($plan | Where-Object Action -eq 'Automate')
+        $manualApps = @($plan | Where-Object Action -eq 'Manual')
+        if (-not $plan.Count) { $appHtml += '<p>No apps from the install list were found on this machine.</p>' }
+        if ($immyApps.Count) {
+            $appHtml += '<p><b>Available in ImmyBot:</b></p>' + (ConvertTo-HtmlList ($immyApps | ForEach-Object { & $fmt $_ $_.ImmyName }) '')
+            $appHtml += '<p>To install from ImmyBot:</p>' + '<ol><li>Go to ImmyBot &gt; Computers &gt; [new workstation] &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
+        }
+        if ($autoApps.Count)   { $appHtml += '<p><b>Install through Automate:</b></p>' + (ConvertTo-HtmlList ($autoApps | ForEach-Object { & $fmt $_ $_.App }) '') }
+        if ($manualApps.Count) { $appHtml += '<p><b>Install manually (not in ImmyBot):</b></p>' + (ConvertTo-HtmlList ($manualApps | ForEach-Object { & $fmt $_ $_.App }) '') }
+        Write-Log "  Apps to install: $($immyApps.Count) via ImmyBot, $($autoApps.Count) via Automate, $($manualApps.Count) manually"
+    }
     $restoreItems = [ordered]@{
         'Taskbar pins' = 'TaskBar'; 'Quick Access pins' = 'f01b4d95cf55d32a.automaticDestinations-ms'
         'Theme / Explorer / desktop icons' = 'Settings'; 'Wallpaper' = 'Wallpaper.jpg'; 'Mapped drives' = 'Network.reg'
@@ -474,6 +527,7 @@ foreach ($p in $profiles) {
     $body += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
     $body += '<h2>To do before retiring this device</h2>' + (ConvertTo-HtmlList $ToDoBeforeRetire 'warn')
     $body += '<h2>Heads up</h2>' + (ConvertTo-HtmlList $heads 'warn')
+    $body += $appHtml
     $body += '<h2>At a glance</h2><p>' + (ConvertTo-HtmlText $counts) + '</p>'
     $body += '<h2>Collected for restore</h2>' + ((($restoreRows | ConvertTo-Html -Fragment) -join '') -replace '<td>Not found</td>', '<td class="notfound">Not found</td>')
     $body += '<h2>Reference lists</h2>'
