@@ -243,6 +243,20 @@ if (Test-Path "$in\Edge") {
     Add-Check (-not $edgeSignedIn) 'Edge not signed in (if signed in, sync may duplicate restored bookmarks; consider skipping them)'
 }
 
+# Apps Kollect matched against the app list (AppInstall.csv in the zip): which are still missing here
+$appsToInstall = @()
+$installVia    = @{}
+if (Test-Path "$in\AppInstall.csv") {
+    $appPlan = @(Import-Csv "$in\AppInstall.csv")
+    foreach ($a in $appPlan) {
+        $via = switch ($a.Action) { 'Immy' { "ImmyBot: $($a.ImmyName)" } 'Automate' { 'Automate' } default { 'Manual' } }
+        foreach ($name in $a.Installed -split '; ') { $installVia[$name] = $via }
+    }
+    $appsToInstall = @($appPlan | Where-Object { -not (@($_.Installed -split '; ') | Where-Object { Find-AppMatch $_ }) })
+    $names = $appsToInstall | ForEach-Object { if ($_.Action -eq 'Immy') { $_.ImmyName } else { $_.App } }
+    Add-Check (-not $appsToInstall.Count) $(if ($appsToInstall.Count) { "$($appsToInstall.Count) app(s) from the old machine still to install: $($names -join ', ')" } else { 'Apps flagged by Kollect are installed' })
+}
+
 # Old machine's app list with status on this machine (Missing first; names differ between machines, so expect some noise)
 if (Test-Path "$in\InstalledApps.csv") {
     $appStatus = Import-Csv "$in\InstalledApps.csv" | Where-Object { $_.DisplayName } | ForEach-Object {
@@ -254,6 +268,7 @@ if (Test-Path "$in\InstalledApps.csv") {
             OldVersion     = $_.DisplayVersion
             Publisher      = $_.Publisher
             MatchedHereAs  = $match
+            InstallVia     = $installVia["$($_.DisplayName) $($_.DisplayVersion)".Trim()]
         }
     } | Sort-Object @{ e = { $_.Status -ne 'MISSING' } }, Scope, DisplayName
     $statusFile = "$Source\AppStatus_$(Split-Path $in -Leaf).csv"
@@ -326,6 +341,14 @@ Write-Log "Restoring $in to $profilePath ($account, $sid)"
 if ($Skipped.Count) { Write-Log "Skipped by tech: $($Skipped -join ', ')" }
 foreach ($n in $Notes) { Write-Log "  MANUAL: Tech note: $n" }
 foreach ($h in $HeadsUp) { Write-Log "  MANUAL: From Kollect: $h" }
+foreach ($a in $appsToInstall) {
+    $note = if ($a.Notes) { ". $($a.Notes)" } else { '' }
+    switch ($a.Action) {
+        'Immy'     { Write-Log "  MANUAL: Install $($a.ImmyName) from ImmyBot (Software tab, Suppress Reboots)$note" }
+        'Automate' { Write-Log "  MANUAL: Install $($a.App) through Automate$note" }
+        default    { Write-Log "  MANUAL: Install $($a.App) manually (not in ImmyBot)$note$(if ($a.DownloadUrl) { ". Download: $($a.DownloadUrl)" })" }
+    }
+}
 
 # Browsers must be closed to replace bookmark files
 Stop-Process -Name msedge, chrome, firefox -Force -ErrorAction SilentlyContinue
@@ -534,7 +557,10 @@ $rBody += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::G
 if (Test-Path "$in\Kollect_$sourceName.html") { $rBody += "<p><a href=""$(ConvertTo-HtmlText "$sourceName/Kollect_$sourceName.html")"">Original Kollect report</a></p>" }
 $rBody += '<h2>Heads up from the old machine</h2>' + (ConvertTo-HtmlList $HeadsUp 'warn')
 $rBody += '<h2>Readiness warnings</h2>' + (ConvertTo-HtmlList $Readiness 'warn')
-$rBody += '<h2>To do</h2>' + (ConvertTo-HtmlList $ToDo 'warn')
+$rBody += '<h2>To do</h2>' + ((ConvertTo-HtmlList $ToDo 'warn') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>')
+if ($appsToInstall | Where-Object { $_.Action -eq 'Immy' }) {
+    $rBody += '<p>To install from ImmyBot:</p><ol><li>Go to ImmyBot &gt; Computers &gt; ' + (ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) + ' &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
+}
 $rBody += '<h2>Restored</h2>' + (ConvertTo-HtmlList $Restored)
 $rBody += '<h2>Skipped by tech</h2>' + (ConvertTo-HtmlList $Skipped)
 if ($appStatus) {
