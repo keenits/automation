@@ -144,13 +144,14 @@ function Get-AppInstallPlan ($Apps) {
                 $immy = $a.ImmyName -split ';' | Where-Object { $v -and $_ -like "* $v" } | Select-Object -First 1
                 if (-not $immy) { $action = 'Manual'; $notes = (@('This version is not in ImmyBot') + @($a.Notes | Where-Object { $_ })) -join '. ' }
             }
-            [pscustomobject]@{ App = $a.App; Installed = "$($i.DisplayName) $($i.DisplayVersion)".Trim(); Action = $action; ImmyName = $immy; Notes = $notes }
+            $url = if ($action -eq 'Manual') { $a.DownloadUrl } else { '' }
+            [pscustomobject]@{ App = $a.App; Installed = "$($i.DisplayName) $($i.DisplayVersion)".Trim(); Action = $action; ImmyName = $immy; Notes = $notes; DownloadUrl = $url }
         }
     }
     # One row per app to install (an app can be listed under machine and user scope)
     $rows | Group-Object Action, App, ImmyName | ForEach-Object {
         $f = $_.Group[0]
-        [pscustomobject]@{ App = $f.App; Installed = (@($_.Group.Installed) | Sort-Object -Unique) -join '; '; Action = $f.Action; ImmyName = $f.ImmyName; Notes = $f.Notes }
+        [pscustomobject]@{ App = $f.App; Installed = (@($_.Group.Installed) | Sort-Object -Unique) -join '; '; Action = $f.Action; ImmyName = $f.ImmyName; Notes = $f.Notes; DownloadUrl = $f.DownloadUrl }
     } | Sort-Object Action, App, ImmyName
 }
 
@@ -469,7 +470,7 @@ foreach ($p in $profiles) {
     } else {
         $plan = @(Get-AppInstallPlan $lists['Installed apps'])
         if ($plan.Count) { $plan | Export-Csv "$out\AppInstall.csv" -NoTypeInformation }
-        $fmt = { param($r, $name) "$name (old machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) }
+        $fmt = { param($r, $name) "$name (old machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) + $(if ($r.DownloadUrl) { ". Download: $($r.DownloadUrl)" }) }
         $immyApps   = @($plan | Where-Object Action -eq 'Immy')
         $autoApps   = @($plan | Where-Object Action -eq 'Automate')
         $manualApps = @($plan | Where-Object Action -eq 'Manual')
@@ -479,7 +480,7 @@ foreach ($p in $profiles) {
             $appHtml += '<p>To install from ImmyBot:</p>' + '<ol><li>Go to ImmyBot &gt; Computers &gt; [new workstation] &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
         }
         if ($autoApps.Count)   { $appHtml += '<p><b>Install through Automate:</b></p>' + (ConvertTo-HtmlList ($autoApps | ForEach-Object { & $fmt $_ $_.App }) '') }
-        if ($manualApps.Count) { $appHtml += '<p><b>Install manually (not in ImmyBot):</b></p>' + (ConvertTo-HtmlList ($manualApps | ForEach-Object { & $fmt $_ $_.App }) '') }
+        if ($manualApps.Count) { $appHtml += '<p><b>Install manually (not in ImmyBot):</b></p>' + ((ConvertTo-HtmlList ($manualApps | ForEach-Object { & $fmt $_ $_.App }) '') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>') }
         Write-Log "  Apps to install: $($immyApps.Count) via ImmyBot, $($autoApps.Count) via Automate, $($manualApps.Count) manually"
     }
     $restoreItems = [ordered]@{
