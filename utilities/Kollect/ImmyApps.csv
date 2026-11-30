@@ -1,29 +1,47 @@
-App,MatchPattern,Action,ImmyName,VersionFrom,VersionMap,Notes
-Adobe Acrobat,^(Adobe Acrobat( \(64-bit\)| DC| Pro.*)?|Acrobat Pro DC)$,Automate,,,,Acrobat is licensed; confirm before installing
-Adobe Acrobat Reader,^Adobe Acrobat Reader,Automate,,,,
-Zoom Workplace,^Zoom( Workplace)?( \(64-bit\))?$,Immy,Zoom,,,
-Mozilla Firefox,^(Mozilla )?Firefox,Immy,Mozilla Firefox,,,
-Webex,^(Cisco )?Web[Ee]x( Meetings| Teams)?$,Immy,Webex,,,
-RingCentral,^RingCentral( Classic)?$,Immy,Ringcentral Desktop,,,
-Google Drive,^Google Drive$,Immy,Google Drive,,,
-VLC media player,^VLC media player$,Immy,VLC Media Player,,,
-Claude,^Claude$,Immy,Claude Desktop,,,Per-user install
-Logi Options+,^Logi Options\+$,Immy,Logi Options+,,,Only if the peripherals move with the user
-Google Earth Pro,^Google Earth,Immy,Google Earth Pro (64-bit),,,
-ScanSnap Home,^ScanSnap Home,Immy,Scansnap Home,,,Only if the scanner moves with the user
-Notepad++,^Notepad\+\+,Immy,Notepad++,,,
-Microsoft Project,^Microsoft Project,Immy,Microsoft Project 365,,,Licensed
-Bluebeam Revu,^Bluebeam Revu,Immy,Bluebeam Revu X64 2017;Bluebeam Revu X64 2018;Bluebeam Revu X64 2019;Bluebeam Revu X64 20;Bluebeam Revu X64 21,Version,17=2017;18=2018;19=2019;20=20;21=21,"Licensed; edition (Standard, CAD, eXtreme) follows the license"
-Autodesk AutoCAD,^Autodesk AutoCAD (20\d\d) - ,Immy,Autodesk AutoCAD 2017;Autodesk AutoCAD 2018;Autodesk AutoCAD 2019;Autodesk AutoCAD 2020;Autodesk AutoCAD 2021;Autodesk AutoCAD 2022;Autodesk AutoCAD 2023;Autodesk AutoCAD 2024;Autodesk AutoCAD 2025;Autodesk AutoCAD 2026;Autodesk AutoCAD 2027,Name,,Licensed; same year as the old machine
-Autodesk AutoCAD LT,^(Autodesk )?AutoCAD LT (20\d\d) - ,Immy,Autodesk AutoCAD LT 2018;Autodesk AutoCAD LT 2019;Autodesk AutoCAD LT 2021;Autodesk AutoCAD LT 2022;AutoDesk AutoCAD LT 2023;AutoDesk AutoCAD LT 2024;AutoDesk AutoCAD LT 2025;Autodesk AutoCAD LT 2026;Autodesk AutoCAD LT 2027,Name,,Licensed; same year as the old machine
-Autodesk AutoCAD Architecture,^(Autodesk )?AutoCAD Architecture (20\d\d),Immy,Autodesk AutoCAD Architecture 2017;Autodesk AutoCAD Architecture 2018;Autodesk AutoCAD Architecture 2019;Autodesk AutoCAD Architecture 2020;Autodesk AutoCAD Architecture 2021;Autodesk AutoCAD Architecture 2022;Autodesk AutoCAD Architecture 2023;Autodesk AutoCAD Architecture 2024;Autodesk AutoCAD Architecture 2025;Autodesk AutoCAD Architecture 2026;Autodesk AutoCAD Architecture 2027,Name,,Licensed; same year as the old machine
-Autodesk AutoCAD Electrical,^(Autodesk )?AutoCAD Electrical (20\d\d),Immy,Autodesk AutoCAD Electrical 2020;Autodesk AutoCAD Electrical 2021;Autodesk AutoCAD Electrical 2022;Autodesk AutoCAD Electrical 2023;Autodesk AutoCAD Electrical 2024;Autodesk AutoCAD Electrical 2025;Autodesk AutoCAD Electrical 2026;Autodesk AutoCAD Electrical 2027,Name,,Licensed; same year as the old machine
-Autodesk 3ds Max,^Autodesk 3ds Max (20\d\d),Immy,Autodesk 3ds Max 2018;Autodesk 3ds Max 2019;Autodesk 3ds Max 2020;Autodesk 3ds Max 2021;Autodesk 3ds Max 2022;Autodesk 3ds Max 2023;Autodesk 3ds Max 2024;Autodesk 3ds Max 2025;Autodesk 3ds Max 2026,Name,,Licensed; same year as the old machine
-Autodesk Inventor Professional,^Autodesk Inventor Professional (20\d\d),Immy,Autodesk AutoCAD Inventor Professional 2018,Name,,Licensed; same year as the old machine
-Autodesk Civil 3D,^Autodesk Civil 3D (20\d\d) - ,Manual,,,,Licensed; same year as the old machine
-Autodesk Revit,^Autodesk Revit (20\d\d)$,Manual,,,,Licensed; same year as the old machine
-Autodesk Desktop Connector,^(Autodesk )?Desktop Connector,Manual,,,,
-Autodesk Navisworks Freedom,^Autodesk Navisworks Freedom,Manual,,,,Free viewer
-Adobe Creative Cloud,^(Adobe )?Creative Cloud( Desktop App)?$,Manual,,,,
-Dialpad,^Dialpad$,Manual,,,,
-Citrix Workspace,^Citrix Workspace,Immy,Citrix Workspace,,,
+App,MatchPattern,Action,ImmyName,VersionFrom,VersionMap,Notes,DownloadUrl
+Adobe Acrobat,^(Adobe Acrobat( \(64-bit\)| DC| Pro.*)?|Acrobat Pro DC)$,Automate,,,,Acrobat is licensed; confirm before installing,
+Adobe Acrobat Reader,^Adobe Acrobat Reader,Automate,,,,,
+Zoom Workplace,^Zoom( Workplace)?( \(64-bit\))?$,Immy,Zoom,,,,
+Mozilla Firefox,^(Mozilla )?Firefox,Immy,Mozilla Firefox,,,,
+Webex,^(Cisco )?Web[Ee]x( Meetings| Teams)?$,Immy,Webex,,,,
+RingCentral,^RingCentral( Classic)?$,Immy,Ringcentral Desktop,,,,
+Google Drive,^Google Drive$,Immy,Google Drive,,,,
+VLC media player,^VLC media player$,Immy,VLC Media Player,,,,
+Claude,^Claude$,Immy,Claude Desktop,,,Per-user install,
+Logi Options+,^Logi Options\+$,Immy,Logi Options+,,,Only if the peripherals move with the user,
+Google Earth Pro,^Google Earth,Immy,Google Earth Pro (64-bit),,,,
+ScanSnap Home,^ScanSnap Home,Immy,Scansnap Home,,,Only if the scanner moves with the user,
+Notepad++,^Notepad\+\+,Immy,Notepad++,,,,
+Microsoft Project,^Microsoft Project,Immy,Microsoft Project 365,,,Licensed,
+Bluebeam Revu,^Bluebeam Revu,Immy,Bluebeam Revu X64 2017;Bluebeam Revu X64 2018;Bluebeam Revu X64 2019;Bluebeam Revu X64 20;Bluebeam Revu X64 21,Version,17=2017;18=2018;19=2019;20=20;21=21,"Licensed; edition (Standard, CAD, eXtreme) follows the license",
+Adobe Creative Cloud,^(Adobe )?Creative Cloud( Desktop App)?$,Manual,,,,,https://helpx.adobe.com/download-install/kb/creative-cloud-desktop-app-download.html
+Dialpad,^Dialpad$,Manual,,,,,https://www.dialpad.com/download/
+Citrix Workspace,^Citrix Workspace,Immy,Citrix Workspace,,,,
+Autodesk 3ds Max,(?i)^(?:Autodesk )?3ds Max (20\d\d)(?: - |$| \(),Immy,Autodesk 3ds Max 2018;Autodesk 3ds Max 2019;Autodesk 3ds Max 2020;Autodesk 3ds Max 2021;Autodesk 3ds Max 2022;Autodesk 3ds Max 2023;Autodesk 3ds Max 2024;Autodesk 3ds Max 2025;Autodesk 3ds Max 2026,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD,(?i)^(?:Autodesk )?AutoCAD (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD 2017;Autodesk AutoCAD 2018;Autodesk AutoCAD 2019;Autodesk AutoCAD 2020;Autodesk AutoCAD 2021;Autodesk AutoCAD 2022;Autodesk AutoCAD 2023;Autodesk AutoCAD 2024;Autodesk AutoCAD 2025;Autodesk AutoCAD 2026;Autodesk AutoCAD 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Architecture,(?i)^(?:Autodesk )?AutoCAD Architecture (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Architecture 2017;Autodesk AutoCAD Architecture 2018;Autodesk AutoCAD Architecture 2019;Autodesk AutoCAD Architecture 2020;Autodesk AutoCAD Architecture 2021;Autodesk AutoCAD Architecture 2022;Autodesk AutoCAD Architecture 2023;Autodesk AutoCAD Architecture 2024;Autodesk AutoCAD Architecture 2025;Autodesk AutoCAD Architecture 2026;Autodesk AutoCAD Architecture 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Electrical,(?i)^(?:Autodesk )?AutoCAD Electrical (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Electrical 2020;Autodesk AutoCAD Electrical 2021;Autodesk AutoCAD Electrical 2022;Autodesk AutoCAD Electrical 2023;Autodesk AutoCAD Electrical 2024;Autodesk AutoCAD Electrical 2025;Autodesk AutoCAD Electrical 2026;Autodesk AutoCAD Electrical 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Inventor Professional,(?i)^(?:Autodesk )?Inventor Professional (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Inventor Professional 2018;Autodesk Inventor Professional 2019;Autodesk Inventor Professional 2022;Autodesk Inventor Professional 2023;Autodesk Inventor Professional 2024;Autodesk Inventor Professional 2025;Autodesk Inventor Professional 2026;Autodesk Inventor Professional 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD LT,(?i)^(?:Autodesk )?AutoCAD LT (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD LT 2018;Autodesk AutoCAD LT 2019;Autodesk AutoCAD LT 2021;Autodesk AutoCAD LT 2022;AutoDesk AutoCAD LT 2023;AutoDesk AutoCAD LT 2024;AutoDesk AutoCAD LT 2025;Autodesk AutoCAD LT 2026;Autodesk AutoCAD LT 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Map 3D,(?i)^(?:Autodesk )?AutoCAD Map 3D (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Map 3D 2020;Autodesk AutoCAD Map 3D 2024,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Mechanical,(?i)^(?:Autodesk )?AutoCAD Mechanical (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Mechanical 2018;Autodesk AutoCAD Mechanical 2019;Autodesk AutoCAD Mechanical 2021;Autodesk AutoCAD Mechanical 2022;Autodesk AutoCAD Mechanical 2023;Autodesk AutoCAD Mechanical 2024;Autodesk AutoCAD Mechanical 2025;Autodesk AutoCAD Mechanical 2026;Autodesk AutoCAD Mechanical 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD MEP,(?i)^(?:Autodesk )?AutoCAD MEP (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD MEP 2020;Autodesk AutoCAD MEP 2021;Autodesk AutoCAD MEP 2022;Autodesk AutoCAD MEP 2023;Autodesk AutoCAD MEP 2024;Autodesk AutoCAD MEP 2025;Autodesk AutoCAD MEP 2026;Autodesk AutoCAD MEP 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Plant 3D,(?i)^(?:Autodesk )?AutoCAD Plant 3D (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Plant 3D 2022;Autodesk AutoCAD Plant 3D 2023;Autodesk AutoCAD Plant 3D 2024;Autodesk AutoCAD Plant 3D 2025;Autodesk AutoCAD Plant 3D 2026;Autodesk AutoCAD Plant 3D 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk AutoCAD Raster Design,(?i)^(?:Autodesk )?AutoCAD Raster Design (20\d\d)(?: - |$| \(),Immy,Autodesk AutoCAD Raster Design 2020;Autodesk AutoCAD Raster Design 2021;Autodesk AutoCAD Raster Design 2022;Autodesk AutoCAD Raster Design 2023;Autodesk AutoCAD Raster Design 2024;Autodesk AutoCAD Raster Design 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Civil 3D,(?i)^(?:Autodesk )?Civil 3D (20\d\d)(?: - |$| \(),Immy,Autodesk Civil 3D 2018;Autodesk Civil 3D 2020;Autodesk Civil 3D 2022;Autodesk Civil 3D 2023;Autodesk Civil 3D 2024;Autodesk Civil 3D 2025;Autodesk Civil 3D 2026;Autodesk Civil 3D 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk DWG TrueView,(?i)^(?:Autodesk )?DWG TrueView (20\d\d)(?: - |$| \(),Immy,Autodesk DWG TrueView 2022;Autodesk DWG TrueView 2023;Autodesk DWG TrueView 2024;Autodesk DWG TrueView 2025;Autodesk DWG TrueView 2026,Name,,Free viewer,https://www.autodesk.com/viewers
+Autodesk Fabrication CADmep,(?i)^(?:Autodesk )?Fabrication CADmep (20\d\d)(?: - |$| \(),Immy,Autodesk Fabrication CADmep 2020;Autodesk Fabrication CADmep 2021;Autodesk Fabrication CADmep 2022;Autodesk Fabrication CADmep 2023;Autodesk Fabrication CADmep 2024;Autodesk Fabrication CADmep 2026,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Infraworks,(?i)^(?:Autodesk )?Infraworks (20\d\d)(?: - |$| \(),Immy,Autodesk Infraworks 2026,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Inventor Nastran,(?i)^(?:Autodesk )?Inventor Nastran (20\d\d)(?: - |$| \(),Immy,Autodesk Inventor Nastran 2022;Autodesk Inventor Nastran 2023;Autodesk Inventor Nastran 2024;Autodesk Inventor Nastran 2025;Autodesk Inventor Nastran 2026;Autodesk Inventor Nastran 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Maya,(?i)^(?:Autodesk )?Maya (20\d\d)(?: - |$| \(),Immy,Autodesk Maya 2024;Autodesk Maya 2025,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Mudbox,(?i)^(?:Autodesk )?Mudbox (20\d\d)(?: - |$| \(),Immy,Autodesk Mudbox 2022;Autodesk Mudbox 2024,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Navisworks Freedom,(?i)^(?:Autodesk )?Navisworks Freedom (20\d\d)(?: - |$| \(),Immy,Autodesk Navisworks Freedom 2018;Autodesk Navisworks Freedom 2019;Autodesk Navisworks Freedom 2020;Autodesk Navisworks Freedom 2021;Autodesk Navisworks Freedom 2022;Autodesk Navisworks Freedom 2023;Autodesk Navisworks Freedom 2024;Autodesk Navisworks Freedom 2025;Autodesk Navisworks Freedom 2026,Name,,Free viewer,https://www.autodesk.com/products/navisworks/3d-viewers
+Autodesk Navisworks Manage,(?i)^(?:Autodesk )?Navisworks Manage (20\d\d)(?: - |$| \(),Immy,Autodesk Navisworks Manage 2018;Autodesk Navisworks Manage 2019;Autodesk Navisworks Manage 2020;Autodesk Navisworks Manage 2021;Autodesk Navisworks Manage 2022;Autodesk Navisworks Manage 2023;Autodesk Navisworks Manage 2024;Autodesk Navisworks Manage 2025;Autodesk Navisworks Manage 2026;Autodesk Navisworks Manage 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Navisworks Simulate,(?i)^(?:Autodesk )?Navisworks Simulate (20\d\d)(?: - |$| \(),Immy,Autodesk Navisworks Simulate 2018;Autodesk Navisworks Simulate 2024;Autodesk Navisworks Simulate 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk ReCap Pro,(?i)^(?:Autodesk )?ReCap Pro (20\d\d)(?: - |$| \(),Immy,Autodesk Recap Pro 2020;Autodesk ReCap Pro 2021;Autodesk ReCap Pro 2022;Autodesk ReCap Pro 2023;Autodesk ReCap Pro 2024;Autodesk ReCap Pro 2025;Autodesk ReCap Pro 2026;Autodesk ReCap Pro 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Revit,(?i)^(?:Autodesk )?Revit (20\d\d)(?: - |$| \(),Immy,Autodesk Revit 2017;Autodesk Revit 2018;Autodesk Revit 2019;Autodesk Revit 2020;Autodesk Revit 2021;Autodesk Revit 2022;Autodesk Revit 2023;Autodesk Revit 2024;Autodesk Revit 2025;Autodesk Revit 2026;Autodesk Revit 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Revit LT,(?i)^(?:Autodesk )?Revit LT (20\d\d)(?: - |$| \(),Immy,Autodesk Revit LT 2022;Autodesk Revit LT 2023;Autodesk Revit LT 2024;Autodesk Revit LT 2025;Autodesk Revit LT 2026,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Vault Basic,(?i)^(?:Autodesk )?Vault Basic (20\d\d)(?: - |$| \(),Immy,Autodesk Vault Basic 2023;Autodesk Vault Basic 2024;Autodesk Vault Basic 2025;Autodesk Vault Basic 2026;Autodesk Vault Basic 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Vault Professional,(?i)^(?:Autodesk )?Vault Professional (20\d\d)(?: - |$| \(),Immy,Autodesk Vault Professional 2022;Autodesk Vault Professional 2024;Autodesk Vault Professional 2025;Autodesk Vault Professional 2026;Autodesk Vault Professional 2027,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Vehicle Tracking,(?i)^(?:Autodesk )?Vehicle Tracking (20\d\d)(?: - |$| \(),Immy,Autodesk Vehicle Tracking 2020;Autodesk Vehicle Tracking 2025;Autodesk Vehicle Tracking 2026,Name,,Licensed; same year as the old machine,https://manage.autodesk.com
+Autodesk Desktop Connector,^(Autodesk )?Desktop Connector,Immy,Autodesk Desktop Connector,,,,
