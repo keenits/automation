@@ -2,6 +2,9 @@
 # Collects QOL settings for every user profile on the machine.
 # Runs as SYSTEM (Automate). Output: C:\temp\Kollect\<profile folder name>\
 
+# Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
+$KitVersion = '1.0.0'
+
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
     & 'C:\Windows\sysnative\WindowsPowerShell\v1.0\powershell.exe' -NoProfile -ExecutionPolicy Bypass -File $MyInvocation.MyCommand.Path
@@ -16,6 +19,7 @@ $ExcludeUsers = @(
     '~*aeadmin*'
     'defaultuser*'
     'WDAGUtilityAccount'
+    'WsiAccount'
     'keenadmin*'
     'svc_automate*'
     'administrator*'
@@ -60,6 +64,27 @@ function Write-Log ($Message) {
 }
 
 # Exports a key under the user's hive and swaps the SID for a placeholder so Restore can retarget it
+# Reads the VPN entries (Type=2) from a rasphone.pbk phonebook; Lines keeps each raw section for restore
+function Get-VpnEntries ($Path) {
+    if (-not (Test-Path $Path)) { return @() }
+    $entries = @(); $cur = $null
+    foreach ($line in Get-Content $Path) {
+        if ($line -match '^\[(.+)\]$') {
+            if ($cur) { $entries += $cur }
+            $cur = [pscustomobject]@{ Name = $Matches[1]; Lines = @($line); Fields = @{} }
+        } elseif ($cur) {
+            $cur.Lines += $line
+            if ($line -match '^([^=]+)=(.*)$' -and -not $cur.Fields.ContainsKey($Matches[1])) { $cur.Fields[$Matches[1]] = $Matches[2] }
+        }
+    }
+    if ($cur) { $entries += $cur }
+    $types = @{ '1' = 'PPTP'; '2' = 'PPTP'; '3' = 'L2TP'; '4' = 'L2TP'; '5' = 'SSTP'; '6' = 'SSTP'; '7' = 'IKEv2'; '8' = 'IKEv2'; '14' = 'IKEv2' }
+    $entries | Where-Object { $_.Fields['Type'] -eq '2' } | ForEach-Object {
+        $s = "$($_.Fields['VpnStrategy'])"
+        $_ | Add-Member Server $_.Fields['PhoneNumber'] -PassThru | Add-Member VpnType $(if ($types.ContainsKey($s)) { $types[$s] } else { 'Automatic' }) -PassThru
+    }
+}
+
 function Export-UserKey ($Sid, $SubKey, $File) {
     if (-not (Test-Path "Registry::HKEY_USERS\$Sid\$SubKey")) { return }
     reg export "HKU\$Sid\$SubKey" $File /y | Out-Null
@@ -226,7 +251,7 @@ foreach ($p in $profiles) {
             $raw = $usf.GetValue($folderNames[$f], $null, 'DoNotExpandEnvironmentNames')
             if (-not $raw) { continue }
             $path  = $raw -ireplace '%USERPROFILE%', $p.Path
-            $files = Get-ChildItem $path -Recurse -File -Force -ErrorAction SilentlyContinue
+            $files = if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue }
             [pscustomobject]@{
                 Folder   = $f
                 Path     = $path
@@ -276,18 +301,26 @@ foreach ($p in $profiles) {
     }
     if ($odRows) { $odRows | Export-Csv "$out\OneDrive.csv" -NoTypeInformation }
 
-    # SharePoint libraries synced through OneDrive (reference only; local paths, OneDrive root excluded)
+    # SharePoint libraries synced through OneDrive: names, URL and IDs from OneDrive's settings files, so Konnect can re-add them (TenantAutoMount)
+    $scopeRx = '^libraryScope = \d+ \S+ \d+ "(?<site>[^"]*)" "(?<list>[^"]*)" (?<type>\d+) "(?<url>[^"]*)" "(?<tenant>[^"]*)" (?<siteId>[0-9a-f]{32}) (?<webId>[0-9a-f]{32}) (?<listId>[0-9a-f]{32}) \d+ "(?<path>[^"]*)"'
     $spRows = foreach ($od in $odRows) {
-        Get-ChildItem "$hive\Software\Microsoft\OneDrive\Accounts\$($od.Account)\Tenants" -ErrorAction SilentlyContinue | ForEach-Object {
-            $tenant = $_.PSChildName
-            foreach ($path in $_.GetValueNames()) {
-                if ($path -and $path -ne $od.Folder) {
-                    [pscustomobject]@{ Account = $od.Account; Tenant = $tenant; LocalPath = $path }
-                }
+        $iniLines = Get-ChildItem "$appLocal\Microsoft\OneDrive\settings\$($od.Account)\*.ini" -ErrorAction SilentlyContinue | Get-Content -Encoding Unicode -ErrorAction SilentlyContinue
+        foreach ($line in $iniLines) {
+            if ($line -notmatch $scopeRx) { continue }
+            $m = $Matches.Clone()
+            if ($m.type -eq '2') { continue }   # type 2 is the user's own OneDrive
+            $ids = foreach ($k in 'siteId', 'webId', 'listId') { "$k=%7B$(([guid]$m[$k]).ToString())%7D" }
+            $url = [uri]::EscapeDataString($m.url) -replace '\.', '%2E' -replace '-', '%2D'
+            [pscustomobject]@{
+                Name      = "$($m.site) - $($m.list)"
+                WebUrl    = $m.url
+                LocalPath = $m.path
+                LibraryId = "tenantId=$($m.tenant)&$($ids -join '&')&webUrl=$url&version=1"
             }
         }
     }
-    if ($spRows) { $spRows | Export-Csv "$out\SharePoint.csv" -NoTypeInformation }
+    $spRows = @($spRows | Sort-Object LibraryId -Unique)
+    if ($spRows.Count) { $spRows | Export-Csv "$out\SharePoint.csv" -NoTypeInformation }
 
     # Wallpaper
     $wp = "$appRoam\Microsoft\Windows\Themes\TranscodedWallpaper"
@@ -438,6 +471,17 @@ foreach ($p in $profiles) {
     $qa = "$appRoam\Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms"
     if (Test-Path $qa) { Copy-Item $qa $out -Force }
 
+    # Windows VPN connections (phonebook entries only; saved credentials and pre-shared keys are not in these files)
+    $pbks = [ordered]@{ User = "$appRoam\Microsoft\Network\Connections\Pbk\rasphone.pbk"; AllUsers = 'C:\ProgramData\Microsoft\Network\Connections\Pbk\rasphone.pbk' }
+    $vpnRows = foreach ($scope in $pbks.Keys) {
+        $entries = @(Get-VpnEntries $pbks[$scope])
+        if (-not $entries.Count) { continue }
+        New-Item "$out\VPN" -ItemType Directory -Force | Out-Null
+        Copy-Item $pbks[$scope] "$out\VPN\$scope.pbk" -Force
+        foreach ($e in $entries) { [pscustomobject]@{ Name = $e.Name; Scope = $(if ($scope -eq 'User') { 'User' } else { 'All users' }); Type = $e.VpnType; Server = $e.Server } }
+    }
+    if ($vpnRows) { $vpnRows | Export-Csv "$out\VPN.csv" -NoTypeInformation }
+
     # Office ribbon / QAT customizations
     $officeUI = Get-ChildItem "$appLocal\Microsoft\Office\*.officeUI" -ErrorAction SilentlyContinue
     if ($officeUI) {
@@ -457,6 +501,7 @@ foreach ($p in $profiles) {
         'Known folders'                   = 'Folders.csv'
         'Mapped drives'                   = 'MappedDrives.csv'
         'Wi-Fi networks'                  = 'WiFi.csv'
+        'VPN connections'                 = 'VPN.csv'
         'Browser extensions'              = 'Extensions.csv'
         'Per-user fonts'                  = 'Fonts.csv'
     }
@@ -489,7 +534,7 @@ foreach ($p in $profiles) {
         'Edge bookmarks' = 'Edge'; 'Chrome bookmarks' = 'Chrome'; 'Firefox bookmarks' = 'Firefox'
         'Outlook signatures' = 'Signatures'; 'Office templates' = 'Templates'; 'Excel XLSTART' = 'XLSTART'
         'Office ribbon / QAT' = 'OfficeUI'; 'Teams backgrounds' = 'TeamsBackgrounds'; 'Bluebeam' = 'Bluebeam'
-        'Autodesk' = 'Autodesk'; 'Sage 300' = 'Sage300'
+        'Autodesk' = 'Autodesk'; 'Sage 300' = 'Sage300'; 'VPN connections' = 'VPN'
     }
     $restoreRows = foreach ($k in $restoreItems.Keys) {
         [pscustomobject]@{ Item = $k; Status = if (Test-Path "$out\$($restoreItems[$k])") { 'Collected' } else { 'Not found' } }
@@ -509,7 +554,7 @@ foreach ($p in $profiles) {
         ForEach-Object { "$($_.Name) ($($_.Browser))" } | Sort-Object -Unique)
     if ($pwm.Count) { $heads += "Password manager extension(s): $($pwm -join ', '). User will need to sign back in" }
     $mons = @($lists['Monitors'])
-    if ($mons.Count) {
+    if (@($mons | Where-Object { 'LVDS (internal)', 'DisplayPort (internal)', 'Internal panel' -notcontains $_.Connection }).Count) {   # skip laptops with only their own screen
         $byConn = ($mons | Group-Object Connection | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
         $heads += "$($mons.Count) monitor(s): $byConn"
     }
@@ -518,14 +563,16 @@ foreach ($p in $profiles) {
         if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the new machine" }
         else          { $heads += "Default printer '$($dp.Name)' is locally attached (port $($dp.Port)); the device and driver need moving" }
     }
-    $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' })
+    $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' -and $_.DisplayName -notmatch '^(Microsoft OneDrive|Photos)$' })   # these two always install per-user
     if ($userApps.Count) {
         $heads += "$($userApps.Count) app(s) installed only for this user (reinstall under their account): " + (($userApps | Select-Object -ExpandProperty DisplayName) -join ', ')
     }
     if ($heads) { $heads | Set-Content "$out\HeadsUp.txt" }   # travels in the zip for Konnect
     if (-not $heads) { $heads = @('Nothing flagged') }
+    # Source machine and collection time (Konnect shows these in its report)
+    [pscustomobject]@{ Computer = $ComputerName; User = $user; Sid = $sid; Collected = (Get-Date -Format 'yyyy-MM-dd HH:mm'); KollectVersion = $KitVersion } | Export-Csv "$out\Source.csv" -NoTypeInformation
     $body  = "<h1>Kollect: $(ConvertTo-HtmlText $user)</h1>"
-    $body += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
+    $body += "<p class=""meta"">Kollect v$KitVersion | Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
     $body += '<h2>To do before retiring this device</h2>' + (ConvertTo-HtmlList $ToDoBeforeRetire 'warn')
     $body += '<h2>Heads up</h2>' + (ConvertTo-HtmlList $heads 'warn')
     $body += $appHtml
