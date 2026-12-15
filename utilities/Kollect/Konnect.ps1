@@ -3,6 +3,9 @@
 # Run interactively in the user's session (e.g. Automate Console Execute). Elevates itself if needed.
 # Expects exactly one user folder or one user zip in C:\temp\Kollect (copied from the old machine).
 
+# Release number, shared with Kollect.ps1; bump both and publish a GitHub release on every change
+$KitVersion = '1.0.0'
+
 # No desktop session (e.g. run as SYSTEM by the Automate agent): prompts cannot be shown, so exit
 if ((Get-Process -Id $PID).SessionId -eq 0) {
     Write-Output 'KIT Migration Restore must be run interactively in the user session (e.g. Automate Console Execute). Exiting.'
@@ -29,6 +32,7 @@ $ExcludeUsers = @(
     '~*aeadmin*'
 	'defaultuser*'
 	'WDAGUtilityAccount'
+	'WsiAccount'
 	'keenadmin*'
     'svc_automate*'
 	'administrator*'
@@ -77,6 +81,27 @@ function Stop-Restore ($Message) {
 }
 
 # Swaps the SID placeholder for the target user's SID and imports
+# Reads the VPN entries (Type=2) from a rasphone.pbk phonebook; Lines keeps each raw section for restore
+function Get-VpnEntries ($Path) {
+    if (-not (Test-Path $Path)) { return @() }
+    $entries = @(); $cur = $null
+    foreach ($line in Get-Content $Path) {
+        if ($line -match '^\[(.+)\]$') {
+            if ($cur) { $entries += $cur }
+            $cur = [pscustomobject]@{ Name = $Matches[1]; Lines = @($line); Fields = @{} }
+        } elseif ($cur) {
+            $cur.Lines += $line
+            if ($line -match '^([^=]+)=(.*)$' -and -not $cur.Fields.ContainsKey($Matches[1])) { $cur.Fields[$Matches[1]] = $Matches[2] }
+        }
+    }
+    if ($cur) { $entries += $cur }
+    $types = @{ '1' = 'PPTP'; '2' = 'PPTP'; '3' = 'L2TP'; '4' = 'L2TP'; '5' = 'SSTP'; '6' = 'SSTP'; '7' = 'IKEv2'; '8' = 'IKEv2'; '14' = 'IKEv2' }
+    $entries | Where-Object { $_.Fields['Type'] -eq '2' } | ForEach-Object {
+        $s = "$($_.Fields['VpnStrategy'])"
+        $_ | Add-Member Server $_.Fields['PhoneNumber'] -PassThru | Add-Member VpnType $(if ($types.ContainsKey($s)) { $types[$s] } else { 'Automatic' }) -PassThru
+    }
+}
+
 function Import-UserReg ($File) {
     if (-not (Test-Path $File)) { return }
     $tmp = "$Source\import.reg"
@@ -211,7 +236,18 @@ if (Test-Path "$in\Signatures") {
 if (Test-Path "$in\TeamsBackgrounds") {
     Add-Check (Test-Path "$appLocal\Packages\MSTeams_8wekyb3d8bbwe") 'Teams set up for this user (backgrounds)'
 }
-if (Test-Path "$in\Bluebeam") { Add-Check (Test-Installed 'Bluebeam Revu*') 'Bluebeam Revu installed' }
+if (Test-Path "$in\Bluebeam") {
+    $bbInstalled = Test-Installed 'Bluebeam Revu*'
+    Add-Check $bbInstalled 'Bluebeam Revu installed'
+    if ($bbInstalled) {
+        # Revu builds its settings folder on first launch (the sign-in screen is enough); restoring before that risks Revu writing defaults over the restored files
+        $oldVers = @(Get-ChildItem "$in\Bluebeam\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name)
+        $newVers = @(Get-ChildItem "$appRoam\Bluebeam Software\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name)
+        if (-not $newVers.Count) { Add-Check $false 'Open Bluebeam Revu once (the sign-in screen is enough) and close it before restoring' }
+        elseif ($oldVers.Count -and -not ($oldVers | Where-Object { $newVers -contains $_ })) { Add-Check $false "Old machine has Revu $($oldVers -join ', ') settings; this machine has Revu $($newVers -join ', ') (Revu only reads its own version folder)" }
+        else { Add-Check $true 'Bluebeam Revu opened for this user' }
+    }
+}
 if (Test-Path "$in\Chrome")   { Add-Check (Test-Installed 'Google Chrome*') 'Google Chrome installed' }
 if (Test-Path "$in\Firefox")  { Add-Check (Test-Installed 'Mozilla Firefox*') 'Mozilla Firefox installed' }
 if (Test-Path "$in\OneDrive.csv") {
@@ -243,6 +279,17 @@ if (Test-Path "$in\Edge") {
     Add-Check (-not $edgeSignedIn) 'Edge not signed in (if signed in, sync may duplicate restored bookmarks; consider skipping them)'
 }
 
+# External monitors: old machine vs this one (only useful if the monitors moved and are connected now)
+if (Test-Path "$in\Monitors.csv") {
+    $internal = 'LVDS (internal)', 'DisplayPort (internal)', 'Internal panel'
+    $oldExt = @(Import-Csv "$in\Monitors.csv" | Where-Object { $internal -notcontains $_.Connection })
+    if ($oldExt.Count) {
+        $newExt = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue | Where-Object { @(6, 11, 2147483648) -notcontains [int64]$_.VideoOutputTechnology })
+        $byConn = ($oldExt | Group-Object Connection | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
+        Add-Check ($newExt.Count -ge $oldExt.Count) "External monitors: old machine had $($oldExt.Count) ($byConn); $($newExt.Count) connected here"
+    }
+}
+
 # Apps Kollect matched against the app list (AppInstall.csv in the zip): which are still missing here
 $appsToInstall = @()
 $installVia    = @{}
@@ -259,10 +306,16 @@ if (Test-Path "$in\AppInstall.csv") {
 
 # Old machine's app list with status on this machine (Missing first; names differ between machines, so expect some noise)
 if (Test-Path "$in\InstalledApps.csv") {
+    # Not needed: background components and Microsoft Store apps (mostly inbox apps the debloat removes on purpose)
+    $noiseRx    = '^(Teams Machine-Wide Installer|Microsoft Update Health Tools|Microsoft Visual C\+\+|Copilot$|Microsoft Search in Bing|Autodesk (Access|Identity Manager|Genuine Service)|BluebeamOCR|Microsoft Edge (Update|WebView2)|Photos$|DolbyLaboratories\.)'
+    # Office registers under different names across versions ("Microsoft 365 Apps for enterprise", "Microsoft 365", "Microsoft Office")
+    $officeHere = @($here) | Where-Object { $_ -match '^Microsoft (365|Office)\b' } | Select-Object -First 1
     $appStatus = Import-Csv "$in\InstalledApps.csv" | Where-Object { $_.DisplayName } | ForEach-Object {
         $match = Find-AppMatch $_.DisplayName
+        if (-not $match -and $officeHere -and $_.DisplayName -match '^Microsoft (365|Office|OneNote)\b') { $match = $officeHere }
+        $noise = ($_.Scope -eq 'Store' -and $_.Publisher -like 'CN=Microsoft*') -or $_.DisplayName -match $noiseRx
         [pscustomobject]@{
-            Status         = if ($match) { 'Installed' } else { 'MISSING' }
+            Status         = if ($match) { 'Installed' } elseif ($noise) { 'Not needed' } else { 'MISSING' }
             Scope          = $_.Scope
             DisplayName    = $_.DisplayName
             OldVersion     = $_.DisplayVersion
@@ -283,11 +336,18 @@ $sourceName = Split-Path $in -Leaf
 $targetName = Split-Path $profilePath -Leaf
 try { $account = (New-Object Security.Principal.SecurityIdentifier($sid)).Translate([Security.Principal.NTAccount]).Value } catch { $account = $sid }
 $items = (Get-ChildItem $in | Select-Object -ExpandProperty Name) -join ', '
+# Domain and Entra accounts keep the same SID on every machine; local accounts never match
+$src = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
+$sameAccount = [bool]($src.Sid -and $src.Sid -eq $sid)
 
 Write-Host "  Source (old user):  $sourceName"
 Write-Host "  Target account:     $account"
 Write-Host "  Target profile:     $profilePath"
 Write-Host "  Items found:        $items"
+if ($src.Sid) {
+    if ($sameAccount) { Write-Host '  Account check:      Same account as the old machine (SID match)' -ForegroundColor Green }
+    else { Write-Host '  Account check:      SID differs (expected for local accounts; for domain or Entra this is a different account)' -ForegroundColor Yellow }
+}
 Write-Host ''
 
 # Tech notes from the old machine (Notes_<user>.txt or Notes.txt next to the zip; # lines ignored)
@@ -303,7 +363,7 @@ if ($Notes.Count) {
     Write-Host ''
 }
 
-if ($sourceName -ieq $targetName) {
+if ($sourceName -ieq $targetName -or $sameAccount) {
     $answer = Read-Host 'Type Y to restore'
     if ($answer -ne 'Y') { Stop-Restore 'Cancelled by tech. Nothing was changed.' }
 } else {
@@ -311,6 +371,9 @@ if ($sourceName -ieq $targetName) {
     $answer = Read-Host "Type the target profile name ($targetName) to restore anyway"
     if ($answer -ine $targetName) { Stop-Restore 'Cancelled by tech (name not confirmed). Nothing was changed.' }
 }
+
+# SharePoint libraries Kollect found (rows with a library ID; zips from older Kollect runs have none)
+$spLibs = if (Test-Path "$in\SharePoint.csv") { @(Import-Csv "$in\SharePoint.csv" | Where-Object { $_.LibraryId }) } else { @() }
 
 # ---- Optional items (tech can skip) ----
 $optional = [ordered]@{
@@ -321,24 +384,28 @@ $optional = [ordered]@{
     DesktopIcons = @{ Label = 'Desktop icon positions';               Found = Test-Path "$in\Settings\DesktopIcons.reg" }
     Wallpaper    = @{ Label = 'Wallpaper';                            Found = Test-Path "$in\Wallpaper.jpg" }
     EdgeBookmarks = @{ Label = 'Edge bookmarks (Edge is signed in)';  Found = (Test-Path "$in\Edge") -and $edgeSignedIn }
+    VPN          = @{ Label = 'VPN connections (adds; keeps existing)'; Found = Test-Path "$in\VPN" }
+    MappedDrives = @{ Label = 'Mapped drives (most clients map shared drives by GPO)'; Found = Test-Path "$in\Network.reg"; Off = $true }
+    SharePoint   = @{ Label = 'SharePoint libraries (re-added through OneDrive)'; Found = [bool]$spLibs.Count }
 }
 $Skip    = @{}
 $Skipped = New-Object System.Collections.Generic.List[string]
 $choices = @($optional.Keys | Where-Object { $optional[$_].Found })
+foreach ($k in $choices) { if ($optional[$k].Off) { $Skip[$k] = $true } }   # OFF by default
 if ($choices) {
     Write-Host ''
     Write-Host '  Optional items:'
-    for ($i = 0; $i -lt $choices.Count; $i++) { Write-Host "    $($i + 1). $($optional[$choices[$i]].Label)" }
-    $answer = Read-Host 'Enter numbers to SKIP (e.g. 2,5), or press Enter to restore all'
+    for ($i = 0; $i -lt $choices.Count; $i++) { Write-Host "    $($i + 1). [$(if ($Skip[$choices[$i]]) { 'OFF' } else { 'ON ' })] $($optional[$choices[$i]].Label)" }
+    $answer = Read-Host 'Enter numbers to switch ON/OFF (e.g. 2,5), or press Enter to keep as shown'
     foreach ($n in ($answer -split '[,\s]+' | Where-Object { $_ -match '^\d+$' })) {
         $idx = [int]$n - 1
-        if ($idx -ge 0 -and $idx -lt $choices.Count) { $Skip[$choices[$idx]] = $true }
+        if ($idx -ge 0 -and $idx -lt $choices.Count) { $Skip[$choices[$idx]] = -not $Skip[$choices[$idx]] }
     }
-    foreach ($k in $Skip.Keys) { $Skipped.Add($optional[$k].Label) }
+    foreach ($k in @($Skip.Keys)) { if ($Skip[$k]) { $Skipped.Add($optional[$k].Label) } }
 }
 
 Write-Log "Restoring $in to $profilePath ($account, $sid)"
-if ($Skipped.Count) { Write-Log "Skipped by tech: $($Skipped -join ', ')" }
+if ($Skipped.Count) { Write-Log "Skipped (tech choice or OFF by default): $($Skipped -join ', ')" }
 foreach ($n in $Notes) { Write-Log "  MANUAL: Tech note: $n" }
 foreach ($h in $HeadsUp) { Write-Log "  MANUAL: From Kollect: $h" }
 foreach ($a in $appsToInstall) {
@@ -350,8 +417,8 @@ foreach ($a in $appsToInstall) {
     }
 }
 
-# Browsers must be closed to replace bookmark files
-Stop-Process -Name msedge, chrome, firefox -Force -ErrorAction SilentlyContinue
+# Browsers must be closed to replace bookmark files; Revu writes its settings on exit, so it is closed too
+Stop-Process -Name msedge, chrome, firefox, Revu -Force -ErrorAction SilentlyContinue
 Start-Sleep -Seconds 2
 
 # Taskbar pins (replaces existing pins)
@@ -365,10 +432,54 @@ if ((Test-Path "$in\TaskBar") -and -not $Skip.Taskbar) {
     Write-Log '  Taskbar pins restored'
 }
 
-# Mapped drives (applies at next sign-in)
-if (Test-Path "$in\Network.reg") {
+# Mapped drives (OFF by default; applies at next sign-in)
+if ((Test-Path "$in\Network.reg") -and -not $Skip.MappedDrives) {
     Import-UserReg "$in\Network.reg"
     Write-Log '  Mapped drives restored'
+} elseif (Test-Path "$in\Network.reg") {
+    Write-Log '  MANUAL: Mapped drives were not restored; after the user signs in, confirm their drives appear (compare with MappedDrives.csv)'
+}
+
+# Windows VPN connections (adds entries missing here; credentials and pre-shared keys were never collected)
+if ((Test-Path "$in\VPN") -and -not $Skip.VPN) {
+    $pbks = [ordered]@{ User = "$appRoam\Microsoft\Network\Connections\Pbk\rasphone.pbk"; AllUsers = 'C:\ProgramData\Microsoft\Network\Connections\Pbk\rasphone.pbk' }
+    foreach ($scope in $pbks.Keys) {
+        $target = $pbks[$scope]
+        $src = @(Get-VpnEntries "$in\VPN\$scope.pbk")
+        if (-not $src.Count) { continue }
+        New-Item (Split-Path $target) -ItemType Directory -Force | Out-Null
+        $names = @(Select-String -Path $target -Pattern '^\[(.+)\]$' -ErrorAction SilentlyContinue | ForEach-Object { $_.Matches[0].Groups[1].Value })
+        $bytes = if (Test-Path $target) { [IO.File]::ReadAllBytes($target) | Select-Object -First 2 } else { @() }
+        $enc   = if ($bytes.Count -eq 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { 'Unicode' } else { 'Default' }
+        foreach ($e in $src) {
+            if ($names -contains $e.Name) { Write-Log "  VPN '$($e.Name)' already exists here; left as is"; continue }
+            Add-Content $target -Value (@('') + $e.Lines) -Encoding $enc
+            Write-Log "  VPN restored: $($e.Name) ($($e.VpnType), $($e.Server))"
+            $what = if ($e.VpnType -eq 'L2TP') { "enter the pre-shared key and the user's sign-in" } else { "enter the user's sign-in" }
+            Write-Log "  MANUAL: VPN '$($e.Name)': $what, then test the connection"
+        }
+    }
+}
+
+# SharePoint libraries via the TenantAutoMount policy (machine-wide; OneDrive only mounts libraries the signed-in account can access)
+if ($spLibs.Count -and -not $Skip.SharePoint) {
+    $tam = 'HKLM:\SOFTWARE\Policies\Microsoft\OneDrive\TenantAutoMount'
+    if (-not (Test-Path $tam)) { New-Item $tam -Force | Out-Null }
+    $existing = @((Get-ItemProperty $tam).PSObject.Properties | Where-Object { $_.Name -notlike 'PS*' } | ForEach-Object { "$($_.Value)" })
+    foreach ($l in $spLibs) {
+        $listId = [regex]::Match($l.LibraryId, 'listId=%7B([0-9a-fA-F-]+)%7D').Groups[1].Value
+        if ($listId -and ($existing | Where-Object { $_ -like "*$listId*" })) { Write-Log "  SharePoint library '$($l.Name)' already set to mount here"; continue }
+        New-ItemProperty $tam -Name $l.Name -Value $l.LibraryId -PropertyType String -Force | Out-Null
+        Write-Log "  SharePoint library set to mount: $($l.Name)"
+    }
+    # TimerAutoMount shortens OneDrive's auto-mount wait (normally up to 8 hours); only possible once OneDrive is signed in
+    $od1 = "$hive\Software\Microsoft\OneDrive\Accounts\Business1"
+    if (Test-Path $od1) {
+        New-ItemProperty $od1 -Name TimerAutoMount -Value 1 -PropertyType QWord -Force | Out-Null
+        Write-Log '  MANUAL: SharePoint libraries mount shortly (restart OneDrive if they do not appear); confirm them in File Explorer'
+    } else {
+        Write-Log '  MANUAL: SharePoint libraries mount after OneDrive is signed in (can take up to 8 hours); confirm them in File Explorer'
+    }
 }
 
 # Theme, accent color, Explorer options, desktop icon positions
@@ -487,7 +598,7 @@ if (Test-Path "$in\Bluebeam") {
 
 # Autodesk (not restored automatically)
 if (Test-Path "$in\Autodesk") {
-    Write-Log "  MANUAL: Autodesk settings backed up in $in\Autodesk. Use Autodesk's Import Settings tool, or copy KeyboardShortcuts.xml for Revit"
+    Write-Log "  MANUAL: Autodesk settings backed up in $in\Autodesk (raw copy). After installing the same year on this machine: for AutoCAD, bring menus and palettes over with the CUI Transfer tool, or copy that year's folder into AppData\Roaming\Autodesk with the app closed; for Revit, copy KeyboardShortcuts.xml"
 }
 
 # Sage 300 (not restored automatically)
@@ -520,7 +631,7 @@ if (Test-Path "$in\OfficeUI") {
 # Force-kill Explorer so it reloads pins without saving its current state; Winlogon restarts it
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 
-Write-Log "  MANUAL: Review InstalledApps.csv, Printers.csv, Scanners.csv, Monitors.csv, MappedDrives.csv, Outlook.csv, Folders.csv, OneDrive.csv, SharePoint.csv, WiFi.csv and Extensions.csv in $in"
+Write-Log "  MANUAL: Review InstalledApps.csv, Printers.csv, Scanners.csv, Monitors.csv, MappedDrives.csv, VPN.csv, Outlook.csv, Folders.csv, OneDrive.csv, SharePoint.csv, WiFi.csv and Extensions.csv in $in"
 Write-Log '  MANUAL: Sign out and back in to apply mapped drives, wallpaper, theme and fonts'
 if (-not $Notes.Count) {
     Write-Log '  MANUAL: No notes file found. Third Wall / AutoElevate: recreate any exceptions or rules this user had on the old device, if needed'
@@ -553,20 +664,24 @@ $summary | Set-Content $summaryFile
 
 # HTML report
 $rBody  = "<h1>Konnect: $(ConvertTo-HtmlText $sourceName) to $(ConvertTo-HtmlText $account)</h1>"
-$rBody += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Profile: $(ConvertTo-HtmlText $profilePath) | Restored: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
+$src = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
+$fromText = if ($src) { "From: $($src.Computer), collected $($src.Collected)$(if ($src.KollectVersion) { " (Kollect v$($src.KollectVersion))" }) | " } else { '' }
+$fromText = "Konnect v$KitVersion | $fromText"
+$rBody += "<p class=""meta"">$(ConvertTo-HtmlText $fromText)Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Profile: $(ConvertTo-HtmlText $profilePath) | Restored: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
 if (Test-Path "$in\Kollect_$sourceName.html") { $rBody += "<p><a href=""$(ConvertTo-HtmlText "$sourceName/Kollect_$sourceName.html")"">Original Kollect report</a></p>" }
-$rBody += '<h2>Heads up from the old machine</h2>' + (ConvertTo-HtmlList $HeadsUp 'warn')
 $rBody += '<h2>Readiness warnings</h2>' + (ConvertTo-HtmlList $Readiness 'warn')
 $rBody += '<h2>To do</h2>' + ((ConvertTo-HtmlList $ToDo 'warn') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>')
 if ($appsToInstall | Where-Object { $_.Action -eq 'Immy' }) {
     $rBody += '<p>To install from ImmyBot:</p><ol><li>Go to ImmyBot &gt; Computers &gt; ' + (ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) + ' &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
 }
 $rBody += '<h2>Restored</h2>' + (ConvertTo-HtmlList $Restored)
-$rBody += '<h2>Skipped by tech</h2>' + (ConvertTo-HtmlList $Skipped)
+$rBody += '<h2>Skipped (tech choice or OFF by default)</h2>' + (ConvertTo-HtmlList $Skipped)
 if ($appStatus) {
     $missingN = @($appStatus | Where-Object { $_.Status -eq 'MISSING' }).Count
+    $hiddenN  = @($appStatus | Where-Object { $_.Status -eq 'Not needed' }).Count
     $rBody += "<h2>Apps from the old machine ($missingN missing)</h2>"
-    $rBody += (($appStatus | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>MISSING</td>', '<tr class="missing"><td>MISSING</td>'
+    if ($hiddenN) { $rBody += "<p class=""meta"">$hiddenN background components and Microsoft Store apps not listed (see $(ConvertTo-HtmlText (Split-Path $statusFile -Leaf)))</p>" }
+    $rBody += ((@($appStatus | Where-Object { $_.Status -ne 'Not needed' }) | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>MISSING</td>', '<tr class="missing"><td>MISSING</td>'
 }
 $reportFile = "$Source\Konnect_$sourceName.html"
 New-HtmlPage "Konnect - $sourceName" $rBody | Set-Content $reportFile -Encoding UTF8
