@@ -4,7 +4,7 @@
 # Expects exactly one user folder or one user zip in C:\temp\Kollect (copied from the old machine).
 
 # Release number, shared with Kollect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.0.0'
+$KitVersion = '1.1.0'
 
 # No desktop session (e.g. run as SYSTEM by the Automate agent): prompts cannot be shown, so exit
 if ((Get-Process -Id $PID).SessionId -eq 0) {
@@ -119,11 +119,11 @@ $banner = @'
    / /| / /_/ / /|  / /|  / /___/ /___  / /
   /_/ |_\____/_/ |_/_/ |_/_____/\____/ /_/
 
-    KIT Migration Restore  |  Profile Migration Assistant
+    KIT Migration Restore  |  Profile Migration Assistant  |  v__VER__
 
 '@
 # Brand colors: orange on black (true color where the console supports it, DarkYellow otherwise)
-$bLines = $banner -split "`r?`n"
+$bLines = $banner.Replace('__VER__', $KitVersion) -split "`r?`n"
 $bWidth = ($bLines | Measure-Object Length -Maximum).Maximum + 2
 $esc = [char]27
 foreach ($l in $bLines) {
@@ -260,12 +260,16 @@ if (Test-Path "$in\OneDrive.csv") {
 if (Test-Path "$in\TaskBar") {
     $oldProfile = "C:\Users\$(Split-Path $in -Leaf)"
     $wsh = New-Object -ComObject WScript.Shell
-    $brokenPins = foreach ($lnk in Get-ChildItem "$in\TaskBar\*.lnk" -ErrorAction SilentlyContinue) {
+    $pinList = foreach ($lnk in Get-ChildItem "$in\TaskBar\*.lnk" -ErrorAction SilentlyContinue) {
         $target = $wsh.CreateShortcut($lnk.FullName).TargetPath
-        if (-not $target) { continue }   # Store/app-ID pins have no file target
         if ($target -like "$oldProfile\*") { $target = $profilePath + $target.Substring($oldProfile.Length) }
-        if (-not (Test-Path $target)) { $lnk.BaseName }
+        [pscustomobject]@{
+            Pin    = $lnk.BaseName
+            Status = if (-not $target) { 'Store or app pin' } elseif (Test-Path $target) { 'Found' } else { 'Not found (re-pin by hand)' }
+            Target = $target
+        }
     }
+    $brokenPins = @($pinList | Where-Object { $_.Status -like 'Not found*' } | ForEach-Object Pin)
     Add-Check (-not $brokenPins) $(if ($brokenPins) { "$(@($brokenPins).Count) taskbar pins point to apps not installed: $($brokenPins -join ', ')" } else { 'Taskbar pin targets installed' })
 }
 
@@ -382,7 +386,7 @@ $optional = [ordered]@{
     Theme        = @{ Label = 'Theme / accent color / dark mode';     Found = [bool](Get-ChildItem "$in\Settings\Personalize.reg","$in\Settings\Accent.reg","$in\Settings\DWM.reg" -ErrorAction SilentlyContinue) }
     Explorer     = @{ Label = 'File Explorer options';                Found = Test-Path "$in\Settings\ExplorerAdvanced.reg" }
     DesktopIcons = @{ Label = 'Desktop icon positions';               Found = Test-Path "$in\Settings\DesktopIcons.reg" }
-    Wallpaper    = @{ Label = 'Wallpaper';                            Found = Test-Path "$in\Wallpaper.jpg" }
+    Wallpaper    = @{ Label = 'Wallpaper';                            Found = Test-Path "$in\Wallpaper.jpg"; Off = $true }
     EdgeBookmarks = @{ Label = 'Edge bookmarks (Edge is signed in)';  Found = (Test-Path "$in\Edge") -and $edgeSignedIn }
     VPN          = @{ Label = 'VPN connections (adds; keeps existing)'; Found = Test-Path "$in\VPN" }
     MappedDrives = @{ Label = 'Mapped drives (most clients map shared drives by GPO)'; Found = Test-Path "$in\Network.reg"; Off = $true }
@@ -641,7 +645,7 @@ Write-Log 'Restore complete'
 # Summary file
 $summaryFile = "$Source\RestoreSummary_$sourceName.txt"
 $summary = @(
-    'KIT Migration Restore Summary'
+    "KIT Migration Restore Summary (Konnect v$KitVersion)"
     "Date:            $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
     "Computer:        $([System.Net.Dns]::GetHostName())"
     "Source (old):    $sourceName"
@@ -662,6 +666,69 @@ $summary = @(
 )
 $summary | Set-Content $summaryFile
 
+# ---- Tech notes for the ticket ----
+# Profile name goes in brackets for the tech to swap for the user's name. Apps are the old machine's apps now
+# installed here, minus our agents and Windows/Office built-ins. Extensions come from the old machine's list.
+function Join-NoteList ($Items) {
+    $i = @($Items)
+    if ($i.Count -le 1) { "$i" } else { ($i[0..($i.Count - 2)] -join ', ') + ' and ' + $i[-1] }
+}
+$dot    = [char]0x2022
+$who    = "[$($targetName -replace '\..*$')]"
+$srcInfo = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
+$oldPc  = if ($srcInfo.Computer) { $srcInfo.Computer } else { '[OLD WORKSTATION]' }
+$noteAppSkipRx = '^(ScreenConnect|Sentinel Agent|Archon Agent|AutoElevate|Liongard|Backup Manager|Timus|ZTAC|Third Wall|Blumira|BeachheadSecure|Mailprotector|ImmyBot|ConnectWise|Printer Installer Client|EZ Deploy|Microsoft (Edge|OneDrive|365|Office|OneNote|Teams|Windows Desktop Runtime|\.NET|Visual C|Update Health)|Aplicaciones de Microsoft 365)'
+$noteApps = @($appStatus | Where-Object { $_.Status -eq 'Installed' -and $_.Scope -ne 'Store' -and $_.DisplayName -notmatch $noteAppSkipRx -and $_.MatchedHereAs -notmatch $noteAppSkipRx } |
+    ForEach-Object { ($_.MatchedHereAs -replace '\((x64|x86|64-bit|32-bit)\)|\b(x64|x86)\b', '' -replace '\s+v?\d+(\.\d+)+$', '' -replace '\s{2,}', ' ').Trim() } |
+    Select-Object -Unique)
+# Generic extensions, plus ones we don't list in client-visible notes (CyberSight)
+$noteExtSkipRx = '^(Google Docs Offline|Chrome Web Store Payments|Edge relevant text changes|Microsoft Edge PDF Viewer|Google Translate|CyberSight)'
+$noteExt = if (Test-Path "$in\Extensions.csv") {
+    @(Import-Csv "$in\Extensions.csv" | ForEach-Object { ($_.Name -replace '\s+v?\d+(\.\d+)+$', '' -replace '\s+Extension$', '').Trim() } |
+        Where-Object { $_ -and $_ -notmatch $noteExtSkipRx } | Sort-Object -Unique)
+}
+$noteLabels = [ordered]@{
+    '^Taskbar pins'                                 = 'Taskbar pins'
+    '^Settings restored: (Personalize|Accent|DWM)$' = 'Theme and accent color'
+    '^Settings restored: DesktopIcons$'             = 'Desktop icon layout'
+    '^Settings restored: ExplorerAdvanced$'         = 'File Explorer settings'
+    '^Wallpaper'                                    = 'Wallpaper'
+    '^Per-user fonts'                               = 'Fonts'
+    "^(Edge|Chrome) '.*' bookmarks"                 = '{0} bookmarks'
+    '^VPN restored'                                 = 'VPN connections'
+    '^Outlook signatures'                           = 'Outlook signatures'
+    '^Office templates'                             = 'Office templates'
+    '^Excel XLSTART'                                = 'Excel startup files'
+    '^Office UI'                                    = 'Office ribbon customizations'
+    '^Teams backgrounds'                            = 'Teams backgrounds'
+    '^Bluebeam'                                     = 'Bluebeam settings'
+    '^Quick Access'                                 = 'Quick Access pins'
+}
+$noteRestored = @(foreach ($rx in $noteLabels.Keys) {
+    $Restored | ForEach-Object { if ($_ -match $rx) { $noteLabels[$rx] -f $Matches[1] } }
+}) | Select-Object -Unique
+$bm = @($noteRestored | Where-Object { $_ -like '* bookmarks' })   # "Edge and Chrome bookmarks" on one line
+if ($bm.Count -gt 1) { $noteRestored = @($noteRestored | ForEach-Object { if ($_ -eq $bm[0]) { "$(Join-NoteList ($bm -replace ' bookmarks$')) bookmarks" } elseif ($bm -notcontains $_) { $_ } }) }
+if ($spLibs.Count -and -not $Skip.SharePoint) { $noteRestored = @($noteRestored) + 'SharePoint library sync' }
+$techNotes = @(
+    'Tech notes:'
+    ''
+    "$dot Installed Windows with the latest security patches"
+    "$dot Added the workstation to the network"
+    "$dot Created profile and logged into M365 apps with $who's assistance"
+    "$dot Set up Outlook, Teams and OneDrive"
+    "$dot Used Kollect to stage a profile setup from $who's previous workstation, $oldPc"
+    "$dot Installed required apps per SOP and the Kollect report$(if ($noteApps) { ', including ' + (Join-NoteList $noteApps) })"
+    if ($noteExt) { "$dot Installed browser extensions for $(Join-NoteList $noteExt)" }
+    if ((Test-Installed 'Printer Installer Client*') -or (Test-Installed '*PrinterLogic*')) { "$dot Configured printers with PrinterLogic" }
+    "$dot Ran Konnect to restore the user's profile:"
+    $noteRestored | ForEach-Object { "    $dot $_" }
+    ''
+    'After thorough testing, the workstation is certified for use.'
+)
+$techNotesFile = "$Source\TechNotes_$sourceName.txt"
+$techNotes | Set-Content $techNotesFile -Encoding UTF8
+
 # HTML report
 $rBody  = "<h1>Konnect: $(ConvertTo-HtmlText $sourceName) to $(ConvertTo-HtmlText $account)</h1>"
 $src = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
@@ -669,6 +736,8 @@ $fromText = if ($src) { "From: $($src.Computer), collected $($src.Collected)$(if
 $fromText = "Konnect v$KitVersion | $fromText"
 $rBody += "<p class=""meta"">$(ConvertTo-HtmlText $fromText)Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Profile: $(ConvertTo-HtmlText $profilePath) | Restored: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
 if (Test-Path "$in\Kollect_$sourceName.html") { $rBody += "<p><a href=""$(ConvertTo-HtmlText "$sourceName/Kollect_$sourceName.html")"">Original Kollect report</a></p>" }
+$rBody += '<h2>Tech notes for the ticket</h2><p class="meta">Swap the bracketed name for the user''s name and adjust as needed. Also saved as ' + (ConvertTo-HtmlText (Split-Path $techNotesFile -Leaf)) + '.</p>'
+$rBody += '<pre style="white-space:pre-wrap;border:1px solid #ccc;padding:10px;font-family:Segoe UI,Arial,sans-serif">' + (ConvertTo-HtmlText ($techNotes -join "`n")) + '</pre>'
 $rBody += '<h2>Readiness warnings</h2>' + (ConvertTo-HtmlList $Readiness 'warn')
 $rBody += '<h2>To do</h2>' + ((ConvertTo-HtmlList $ToDo 'warn') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>')
 if ($appsToInstall | Where-Object { $_.Action -eq 'Immy' }) {
@@ -676,6 +745,10 @@ if ($appsToInstall | Where-Object { $_.Action -eq 'Immy' }) {
 }
 $rBody += '<h2>Restored</h2>' + (ConvertTo-HtmlList $Restored)
 $rBody += '<h2>Skipped (tech choice or OFF by default)</h2>' + (ConvertTo-HtmlList $Skipped)
+if ($pinList) {
+    $rBody += '<h2>Taskbar pins from the old machine</h2><p class="meta">Order is not recorded; pins marked Not found need re-pinning by hand.</p>'
+    $rBody += (($pinList | Sort-Object Status, Pin | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>([^<]*)</td><td>Not found', '<tr class="missing"><td>$1</td><td>Not found'
+}
 if ($appStatus) {
     $missingN = @($appStatus | Where-Object { $_.Status -eq 'MISSING' }).Count
     $hiddenN  = @($appStatus | Where-Object { $_.Status -eq 'Not needed' }).Count
@@ -690,4 +763,5 @@ $summary | ForEach-Object { Write-Host $_ }
 Write-Host ''
 Write-Host "Summary saved to $summaryFile" -ForegroundColor Cyan
 Write-Host "Report saved to $reportFile" -ForegroundColor Cyan
+Write-Host "Tech notes saved to $techNotesFile" -ForegroundColor Cyan
 Read-Host 'Press Enter to close'

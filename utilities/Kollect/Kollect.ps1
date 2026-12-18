@@ -3,7 +3,7 @@
 # Runs as SYSTEM (Automate). Output: C:\temp\Kollect\<profile folder name>\
 
 # Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.0.0'
+$KitVersion = '1.1.0'
 
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -62,8 +62,8 @@ function Write-Log ($Message) {
     Write-Output $line
     Add-Content -Path "$OutRoot\Collect.log" -Value $line
 }
+Write-Log "KIT Migration Collect v$KitVersion on $ComputerName"
 
-# Exports a key under the user's hive and swaps the SID for a placeholder so Restore can retarget it
 # Reads the VPN entries (Type=2) from a rasphone.pbk phonebook; Lines keeps each raw section for restore
 function Get-VpnEntries ($Path) {
     if (-not (Test-Path $Path)) { return @() }
@@ -85,6 +85,13 @@ function Get-VpnEntries ($Path) {
     }
 }
 
+# Copies an app's settings folder with robocopy: locked files are skipped instead of erroring (the app may be open),
+# and embedded browser caches (WebView2) are left out, since they are large and rebuilt by the app
+function Copy-AppSettings ($From, $To) {
+    robocopy $From $To /E /R:0 /W:0 /XJ /XD .WebView2 EBWebView WebCache GPUCache 'Code Cache' /NFL /NDL /NJH /NJS /NP | Out-Null
+}
+
+# Exports a key under the user's hive and swaps the SID for a placeholder so Restore can retarget it
 function Export-UserKey ($Sid, $SubKey, $File) {
     if (-not (Test-Path "Registry::HKEY_USERS\$Sid\$SubKey")) { return }
     reg export "HKU\$Sid\$SubKey" $File /y | Out-Null
@@ -444,8 +451,7 @@ foreach ($p in $profiles) {
     # Bluebeam Revu (profiles, tool sets, stamps on 21.10+; all version folders)
     $bb = "$appRoam\Bluebeam Software\Revu"
     if (Test-Path $bb) {
-        New-Item "$out\Bluebeam" -ItemType Directory -Force | Out-Null
-        Copy-Item $bb "$out\Bluebeam\Revu" -Recurse -Force
+        Copy-AppSettings $bb "$out\Bluebeam\Revu"
     }
     # Pre-21.10 / Revu 20 stamps live in ProgramData
     Get-ChildItem 'C:\ProgramData\Bluebeam Software\Bluebeam Revu\*\Stamps' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -456,7 +462,7 @@ foreach ($p in $profiles) {
 
     # Autodesk (raw backup only; restore with Autodesk's Import Settings tool or manually)
     $adsk = "$appRoam\Autodesk"
-    if (Test-Path $adsk) { Copy-Item $adsk "$out\Autodesk" -Recurse -Force }
+    if (Test-Path $adsk) { Copy-AppSettings $adsk "$out\Autodesk" }
 
     # Sage 300 (record shared data path; back up USER folder only if shared data is local)
     if ($sageShared) {
@@ -616,5 +622,3 @@ foreach ($p in $profiles) {
 }
 
 Write-Log 'Collect complete'
-Write-Log 'TO DO before retiring this device:'
-$ToDoBeforeRetire | ForEach-Object { Write-Log "  - $_" }
