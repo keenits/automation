@@ -4,7 +4,7 @@
 # Expects exactly one user folder or one user zip in C:\ProgramData\Automation\Kollect (copied from the source machine).
 
 # Release number, shared with Kollect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.2.1'
+$KitVersion = '1.2.2'
 
 # No desktop session (e.g. run as SYSTEM by the Automate agent): prompts cannot be shown, so exit
 if ((Get-Process -Id $PID).SessionId -eq 0) {
@@ -140,7 +140,7 @@ $boxMap = @{ '#' = 0x2588; '=' = 0x2550; '|' = 0x2551; '[' = 0x2554; ']' = 0x255
 foreach ($k in $boxMap.Keys) { $banner = $banner.Replace($k, [string][char]$boxMap[$k]) }
 $bLines  = @('') + ($banner -split "`r?`n")
 $bWidth  = ($bLines | Measure-Object Length -Maximum).Maximum
-$tagline = "KIT Profile Migration Assistant  |  v$KitVersion"
+$tagline = "KIT Profile Migration Assistant  |  Restore  |  v$KitVersion"
 $bLines += '', ((' ' * [math]::Max(0, [int](($bWidth - $tagline.Length) / 2))) + $tagline), ''
 # Brand orange (true color where the console supports it, DarkYellow otherwise)
 $esc = [char]27

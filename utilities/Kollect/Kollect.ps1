@@ -3,7 +3,7 @@
 # Runs as SYSTEM (Backstage or Automate). Output: C:\ProgramData\Automation\Kollect\<profile folder name>\
 
 # Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.2.1'
+$KitVersion = '1.2.2'
 
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -61,6 +61,33 @@ function Write-Log ($Message) {
     $line = "$(Get-Date -Format 'yyyy-MM-dd HH:mm:ss') $Message"
     Write-Output $line
     Add-Content -Path "$OutRoot\Collect.log" -Value $line
+}
+
+# Banner only when someone is watching (Backstage console); skipped when Automate runs it unattended
+if ([Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
+    $Host.UI.RawUI.BackgroundColor = 'Black'
+    Clear-Host
+    # Letters stored as plain placeholders (# = | [ ] { }) and swapped for box-drawing characters when printed,
+    # so this file stays plain ASCII for PowerShell 5.1
+    $banner = @'
+##]  ##] ######] ##]     ##]     #######] ######]########]
+##| ##[}##[===##]##|     ##|     ##[====}##[====}{==##[==}
+#####[} ##|   ##|##|     ##|     #####]  ##|        ##|
+##[=##] ##|   ##|##|     ##|     ##[==}  ##|        ##|
+##|  ##]{######[}#######]#######]#######]{######]   ##|
+{=}  {=} {=====} {======}{======}{======} {=====}   {=}
+'@
+    $boxMap = @{ '#' = 0x2588; '=' = 0x2550; '|' = 0x2551; '[' = 0x2554; ']' = 0x2557; '{' = 0x255A; '}' = 0x255D }
+    foreach ($k in $boxMap.Keys) { $banner = $banner.Replace($k, [string][char]$boxMap[$k]) }
+    $bLines  = @('') + ($banner -split "`r?`n")
+    $bWidth  = ($bLines | Measure-Object Length -Maximum).Maximum
+    $tagline = "KIT Profile Migration Assistant  |  Snapshot  |  v$KitVersion"
+    $bLines += '', ((' ' * [math]::Max(0, [int](($bWidth - $tagline.Length) / 2))) + $tagline), ''
+    $esc = [char]27
+    foreach ($l in $bLines) {
+        if ($Host.UI.SupportsVirtualTerminal) { Write-Host "  $esc[38;2;255;130;0m$l$esc[0m" }
+        else { Write-Host "  $l" -ForegroundColor DarkYellow }
+    }
 }
 Write-Log "KIT Migration Collect v$KitVersion on $ComputerName"
 
@@ -234,6 +261,32 @@ $profiles = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\Pr
     Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } |
     ForEach-Object { [pscustomobject]@{ Sid = $_.PSChildName; Path = $_.GetValue('ProfileImagePath') } } |
     Where-Object { $_.Path -and (Test-Path $_.Path) -and -not (Test-Excluded (Split-Path $_.Path -Leaf)) }
+
+# ---- Profile choice (interactive runs only; unattended runs collect every profile) ----
+$profiles = @($profiles)
+if ($profiles.Count -gt 1 -and [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
+    $wmi = @{}
+    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | ForEach-Object { $wmi[$_.SID] = $_ }
+    Write-Host ''
+    Write-Host '  Profiles found:'
+    for ($i = 0; $i -lt $profiles.Count; $i++) {
+        $w    = $wmi[$profiles[$i].Sid]
+        $last = if ($w.LastUseTime) { $w.LastUseTime.ToString('yyyy-MM-dd') } else { 'unknown' }
+        Write-Host ("    {0}. {1,-24} last used {2}{3}" -f ($i + 1), (Split-Path $profiles[$i].Path -Leaf), $last, $(if ($w.Loaded) { '   (signed in)' }))
+    }
+    do {
+        $answer = Read-Host 'Enter numbers to collect (e.g. 1,3), or press Enter for all'
+        $picks  = @($answer -split '[,\s]+' | Where-Object { $_ })
+        $valid  = -not ($picks | Where-Object { $_ -notmatch '^\d+$' -or [int]$_ -lt 1 -or [int]$_ -gt $profiles.Count })
+        if (-not $valid) { Write-Host '  Use numbers from the list, separated by commas.' -ForegroundColor Yellow }
+    } until ($valid)
+    if ($picks) {
+        $chosenSids = @($picks | ForEach-Object { $profiles[[int]$_ - 1].Sid } | Sort-Object -Unique)
+        foreach ($s in $profiles | Where-Object { $chosenSids -notcontains $_.Sid }) { Write-Log "Skipped by tech: $(Split-Path $s.Path -Leaf)" }
+        $profiles = @($profiles | Where-Object { $chosenSids -contains $_.Sid })
+    }
+    Write-Host ''
+}
 
 foreach ($p in $profiles) {
     $sid      = $p.Sid
