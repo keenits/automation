@@ -1,9 +1,9 @@
 # Kollect.ps1 (KIT Migration Collect)
 # Collects QOL settings for every user profile on the machine.
-# Runs as SYSTEM (Automate). Output: C:\temp\Kollect\<profile folder name>\
+# Runs as SYSTEM (Backstage or Automate). Output: C:\ProgramData\Automation\Kollect\<profile folder name>\
 
 # Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.2.0'
+$KitVersion = '1.2.1'
 
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -11,7 +11,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     exit $LASTEXITCODE
 }
 
-$OutRoot = 'C:\temp\Kollect'
+$OutRoot = 'C:\ProgramData\Automation\Kollect'
 
 # Profiles to skip, by profile folder name under C:\Users (not case-sensitive)
 # Wildcards allowed (e.g. '~*aeadmin*' matches AutoElevate's temporary admin profiles)
@@ -654,7 +654,7 @@ foreach ($p in $profiles) {
             "#  1. Check Third Wall exceptions and AutoElevate rules ($ComputerName) for this user or device."
             '#  2. Write each one on its own line below this header. Anything else the next tech should'
             '#     know about this user''s setup can go here too.'
-            '#  3. Copy this file to C:\temp\Kollect on the target machine, next to the zip.'
+            '#  3. Copy this file to C:\ProgramData\Automation\Kollect on the target machine, next to the zip.'
             '#'
             '# Lines starting with # (like these) are instructions and are ignored.'
             '# Every other line shows up as a to-do item in the Konnect summary and report.'

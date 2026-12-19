@@ -1,10 +1,10 @@
 # Konnect.ps1 (KIT Migration Restore)
 # Restores QOL settings collected by Kollect.ps1 to the currently signed-in user.
 # Run interactively in the user's session (e.g. Automate Console Execute). Elevates itself if needed.
-# Expects exactly one user folder or one user zip in C:\temp\Kollect (copied from the source machine).
+# Expects exactly one user folder or one user zip in C:\ProgramData\Automation\Kollect (copied from the source machine).
 
 # Release number, shared with Kollect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.2.0'
+$KitVersion = '1.2.1'
 
 # No desktop session (e.g. run as SYSTEM by the Automate agent): prompts cannot be shown, so exit
 if ((Get-Process -Id $PID).SessionId -eq 0) {
@@ -25,7 +25,12 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     exit $LASTEXITCODE
 }
 
-$Source = 'C:\temp\Kollect'
+$Source = 'C:\ProgramData\Automation\Kollect'
+# Older runs used C:\temp\Kollect: use it only when the new folder holds no snapshot and the old one does (remove once everyone has switched)
+$LegacySource = 'C:\temp\Kollect'
+function Test-Snapshot ($Path) { [bool](@(Get-ChildItem $Path -Directory -ErrorAction SilentlyContinue) + @(Get-ChildItem "$Path\*.zip" -ErrorAction SilentlyContinue)) }
+$usingLegacy = -not (Test-Snapshot $Source) -and (Test-Snapshot $LegacySource)
+if ($usingLegacy) { $Source = $LegacySource }
 
 # Profiles ignored when finding the signed-in user, by profile folder name (keep in sync with Kollect.ps1)
 $ExcludeUsers = @(
@@ -117,27 +122,37 @@ function Import-UserReg ($File) {
     Remove-Item $tmp -Force
 }
 
+# Black console to match the brand colors
+$Host.UI.RawUI.BackgroundColor = 'Black'
+Clear-Host
+
+# Banner letters are stored as plain placeholders (# = | [ ] { }) and swapped for box-drawing characters when
+# printed, so this file stays plain ASCII for PowerShell 5.1
 $banner = @'
-
-      __ ______  _   ___   ____________________
-     / //_/ __ \/ | / / | / / ____/ ____/_  __/
-    / ,< / / / /  |/ /  |/ / __/ / /     / /
-   / /| / /_/ / /|  / /|  / /___/ /___  / /
-  /_/ |_\____/_/ |_/_/ |_/_____/\____/ /_/
-
-    KIT Migration Restore  |  Profile Migration Assistant  |  v__VER__
-
+##]  ##] ######] ###]   ##]###]   ##]#######] ######]########]
+##| ##[}##[===##]####]  ##|####]  ##|##[====}##[====}{==##[==}
+#####[} ##|   ##|##[##] ##|##[##] ##|#####]  ##|        ##|
+##[=##] ##|   ##|##|{##]##|##|{##]##|##[==}  ##|        ##|
+##|  ##]{######[}##| {####|##| {####|#######]{######]   ##|
+{=}  {=} {=====} {=}  {===}{=}  {===}{======} {=====}   {=}
 '@
-# Brand colors: orange on black (true color where the console supports it, DarkYellow otherwise)
-$bLines = $banner.Replace('__VER__', $KitVersion) -split "`r?`n"
-$bWidth = ($bLines | Measure-Object Length -Maximum).Maximum + 2
+$boxMap = @{ '#' = 0x2588; '=' = 0x2550; '|' = 0x2551; '[' = 0x2554; ']' = 0x2557; '{' = 0x255A; '}' = 0x255D }
+foreach ($k in $boxMap.Keys) { $banner = $banner.Replace($k, [string][char]$boxMap[$k]) }
+$bLines  = @('') + ($banner -split "`r?`n")
+$bWidth  = ($bLines | Measure-Object Length -Maximum).Maximum
+$tagline = "KIT Profile Migration Assistant  |  v$KitVersion"
+$bLines += '', ((' ' * [math]::Max(0, [int](($bWidth - $tagline.Length) / 2))) + $tagline), ''
+# Brand orange (true color where the console supports it, DarkYellow otherwise)
 $esc = [char]27
 foreach ($l in $bLines) {
-    $l = $l.PadRight($bWidth)
-    if ($Host.UI.SupportsVirtualTerminal) { Write-Host "$esc[38;2;255;130;0m$esc[48;2;0;0;0m$l$esc[0m" }
-    else { Write-Host $l -ForegroundColor DarkYellow -BackgroundColor Black }
+    if ($Host.UI.SupportsVirtualTerminal) { Write-Host "  $esc[38;2;255;130;0m$l$esc[0m" }
+    else { Write-Host "  $l" -ForegroundColor DarkYellow }
 }
-Write-Host ''
+
+if ($usingLegacy) {
+    Write-Host "  Using the old location $LegacySource. From now on, copy snapshots to C:\ProgramData\Automation\Kollect." -ForegroundColor Yellow
+    Write-Host ''
+}
 
 try {
     New-Item -Path $Source -ItemType Directory -Force -ErrorAction Stop | Out-Null
