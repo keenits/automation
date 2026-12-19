@@ -3,7 +3,7 @@
 # Runs as SYSTEM (Automate). Output: C:\temp\Kollect\<profile folder name>\
 
 # Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.1.0'
+$KitVersion = '1.2.0'
 
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -31,7 +31,7 @@ function Test-Excluded ($Name) { [bool]($ExcludeUsers | Where-Object { $Name -li
 New-Item -Path $OutRoot -ItemType Directory -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# Manual checks to do on the OLD machine before it is retired (written into each user's folder and the log)
+# Manual checks to do on the source machine before it is retired (written into each user's folder and the log)
 $ComputerName = [System.Net.Dns]::GetHostName()
 $ToDoBeforeRetire = @(
     'Third Wall: check for exceptions for this user/device and record them in the Notes file before retiring it'
@@ -99,11 +99,53 @@ function Export-UserKey ($Sid, $SubKey, $File) {
 }
 
 # ---- Machine-wide data (gathered once) ----
+# App folder (reference for Konnect's pin check): InstallLocation, else the folder of DisplayIcon or
+# UninstallString. MSI and Windows Installer paths are skipped since they aren't the app's own folder.
+function Get-InstallPath ($App) {
+    if ($App.InstallLocation) { return $App.InstallLocation.Trim('" ').TrimEnd('\') }
+    foreach ($v in $App.DisplayIcon, $App.UninstallString) {
+        if (-not $v) { continue }
+        $file = if ($v -match '^"([^"]+)"') { $Matches[1] } else { ($v -split ',')[0] -replace '\s+/.*$', '' }
+        if ($file -match 'msiexec|\\Windows\\Installer\\') { continue }
+        if ($file -match '\.(exe|ico|dll)$') { return Split-Path $file }
+    }
+}
+# Default apps (browser, PDF, mail) the user picked; Windows protects these keys, so Konnect only compares them.
+# Newer builds keep the choice under UserChoiceLatest, older ones under UserChoice.
+function Get-AppFromProgId ($ProgId) {
+    if (-not $ProgId) { return '' }
+    switch -Regex ($ProgId) {
+        '^Chrome'           { return 'Google Chrome' }
+        '^MSEdge'           { return 'Microsoft Edge' }
+        '^Firefox'          { return 'Mozilla Firefox' }
+        '^Acrobat\.'        { return 'Adobe Acrobat' }
+        '^AcroExch\.'       { return 'Adobe Acrobat Reader' }
+        '^(Bluebeam|Revu)'  { return 'Bluebeam Revu' }
+        '^Outlook\.'        { return 'Outlook (classic)' }
+    }
+    $name = (Get-ItemProperty "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$ProgId\Application" -ErrorAction SilentlyContinue).ApplicationName
+    if ($name -and $name -notlike '@*') { $name } else { $ProgId }
+}
+function Get-DefaultApps ($Hive) {
+    $assoc = [ordered]@{
+        'browser'  = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http"
+        'PDF app'  = "$Hive\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf"
+        'mail app' = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto"
+    }
+    foreach ($t in $assoc.Keys) {
+        $progId = $null
+        foreach ($sub in 'UserChoiceLatest\ProgId', 'UserChoiceLatest', 'UserChoice') {
+            if (-not $progId) { $progId = (Get-ItemProperty "$($assoc[$t])\$sub" -ErrorAction SilentlyContinue).ProgId }
+        }
+        if ($progId) { [pscustomobject]@{ Type = $t; ProgId = $progId; App = Get-AppFromProgId $progId } }
+    }
+}
+
 $machineApps = foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                                  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
     Get-ItemProperty -Path $path -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'Machine'}}
+        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'Machine'}}, @{n='InstallPath';e={Get-InstallPath $_}}
 }
 
 $ports = @{}
@@ -215,12 +257,16 @@ foreach ($p in $profiles) {
     # Installed apps
     $userApps = Get-ItemProperty "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'User'}}
+        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'User'}}, @{n='InstallPath';e={Get-InstallPath $_}}
     $storeApps = $allStoreApps |
         Where-Object { $_.PackageUserInformation | Where-Object { "$_" -like "*$sid*" -and "$_" -like '*Installed*' } } |
-        Select-Object @{n='DisplayName';e={$_.Name}}, @{n='DisplayVersion';e={$_.Version}}, Publisher, @{n='Scope';e={'Store'}}
+        Select-Object @{n='DisplayName';e={$_.Name}}, @{n='DisplayVersion';e={$_.Version}}, Publisher, @{n='Scope';e={'Store'}}, @{n='InstallPath';e={$_.InstallLocation}}
     @($machineApps) + @($userApps) + @($storeApps) | Sort-Object Scope, DisplayName |
         Export-Csv "$out\InstalledApps.csv" -NoTypeInformation
+
+    # Default apps (reference for Konnect's to-do)
+    $defApps = @(Get-DefaultApps $hive)
+    if ($defApps) { $defApps | Export-Csv "$out\DefaultApps.csv" -NoTypeInformation }
 
     # Taskbar pins
     $tb = "$appRoam\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
@@ -509,26 +555,27 @@ foreach ($p in $profiles) {
         'Wi-Fi networks'                  = 'WiFi.csv'
         'VPN connections'                 = 'VPN.csv'
         'Browser extensions'              = 'Extensions.csv'
+        'Default apps'                    = 'DefaultApps.csv'
         'Per-user fonts'                  = 'Fonts.csv'
     }
     $lists = [ordered]@{}
     foreach ($k in $csvList.Keys) { $lists[$k] = if (Test-Path "$out\$($csvList[$k])") { @(Import-Csv "$out\$($csvList[$k])") } else { @() } }
 
-    # Apps to install on the new workstation (only apps on the old machine that are on the app list)
-    $appHtml = '<h2>Apps to install on the new workstation</h2>'
+    # Apps to install on the target machine (only apps on the source machine that are on the app list)
+    $appHtml = '<h2>Apps to install on the target machine</h2>'
     if ($null -eq $appList) {
         $appHtml += '<p>App list unavailable when this ran; check Installed apps below.</p>'
     } else {
         $plan = @(Get-AppInstallPlan $lists['Installed apps'])
         if ($plan.Count) { $plan | Export-Csv "$out\AppInstall.csv" -NoTypeInformation }
-        $fmt = { param($r, $name) "$name (old machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) + $(if ($r.DownloadUrl) { ". Download: $($r.DownloadUrl)" }) }
+        $fmt = { param($r, $name) "$name (source machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) + $(if ($r.DownloadUrl) { ". Download: $($r.DownloadUrl)" }) }
         $immyApps   = @($plan | Where-Object Action -eq 'Immy')
         $autoApps   = @($plan | Where-Object Action -eq 'Automate')
         $manualApps = @($plan | Where-Object Action -eq 'Manual')
         if (-not $plan.Count) { $appHtml += '<p>No apps from the install list were found on this machine.</p>' }
         if ($immyApps.Count) {
             $appHtml += '<p><b>Available in ImmyBot:</b></p>' + (ConvertTo-HtmlList ($immyApps | ForEach-Object { & $fmt $_ $_.ImmyName }) '')
-            $appHtml += '<p>To install from ImmyBot:</p>' + '<ol><li>Go to ImmyBot &gt; Computers &gt; [new workstation] &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
+            $appHtml += '<p>To install from ImmyBot:</p>' + '<ol><li>Go to ImmyBot &gt; Computers &gt; [target machine] &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
         }
         if ($autoApps.Count)   { $appHtml += '<p><b>Install through Automate:</b></p>' + (ConvertTo-HtmlList ($autoApps | ForEach-Object { & $fmt $_ $_.App }) '') }
         if ($manualApps.Count) { $appHtml += '<p><b>Install manually (not in ImmyBot):</b></p>' + ((ConvertTo-HtmlList ($manualApps | ForEach-Object { & $fmt $_ $_.App }) '') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>') }
@@ -566,7 +613,7 @@ foreach ($p in $profiles) {
     }
     $defPrn = @($lists['Printers'] | Where-Object { $_.Default -eq 'True' -and $_.Type -eq 'Local' })
     foreach ($dp in $defPrn) {
-        if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the new machine" }
+        if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the target machine" }
         else          { $heads += "Default printer '$($dp.Name)' is locally attached (port $($dp.Port)); the device and driver need moving" }
     }
     $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' -and $_.DisplayName -notmatch '^(Microsoft OneDrive|Photos)$' })   # these two always install per-user
@@ -585,7 +632,7 @@ foreach ($p in $profiles) {
     $body += '<h2>At a glance</h2><p>' + (ConvertTo-HtmlText $counts) + '</p>'
     $body += '<h2>Collected for restore</h2>' + ((($restoreRows | ConvertTo-Html -Fragment) -join '') -replace '<td>Not found</td>', '<td class="notfound">Not found</td>')
     $body += '<h2>Reference lists</h2>'
-    foreach ($k in $lists.Keys) { $body += ConvertTo-HtmlSection $k $lists[$k] }
+    foreach ($k in $lists.Keys) { $body += ConvertTo-HtmlSection $k @($lists[$k] | Select-Object * -ExcludeProperty InstallPath) }   # InstallPath stays in the CSV only
     New-HtmlPage "Kollect - $user" $body | Set-Content "$out\Kollect_$user.html" -Encoding UTF8
 
     # Manual to-do list (travels in the zip)
@@ -607,7 +654,7 @@ foreach ($p in $profiles) {
             "#  1. Check Third Wall exceptions and AutoElevate rules ($ComputerName) for this user or device."
             '#  2. Write each one on its own line below this header. Anything else the next tech should'
             '#     know about this user''s setup can go here too.'
-            '#  3. Copy this file to C:\temp\Kollect on the new machine, next to the zip.'
+            '#  3. Copy this file to C:\temp\Kollect on the target machine, next to the zip.'
             '#'
             '# Lines starting with # (like these) are instructions and are ignored.'
             '# Every other line shows up as a to-do item in the Konnect summary and report.'

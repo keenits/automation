@@ -1,10 +1,10 @@
 # Konnect.ps1 (KIT Migration Restore)
 # Restores QOL settings collected by Kollect.ps1 to the currently signed-in user.
 # Run interactively in the user's session (e.g. Automate Console Execute). Elevates itself if needed.
-# Expects exactly one user folder or one user zip in C:\temp\Kollect (copied from the old machine).
+# Expects exactly one user folder or one user zip in C:\temp\Kollect (copied from the source machine).
 
 # Release number, shared with Kollect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.1.0'
+$KitVersion = '1.2.0'
 
 # No desktop session (e.g. run as SYSTEM by the Automate agent): prompts cannot be shown, so exit
 if ((Get-Process -Id $PID).SessionId -eq 0) {
@@ -71,6 +71,12 @@ function Write-Log ($Message) {
     if ($Message -like '  MANUAL: *')         { $ToDo.Add($Message.Substring(10)) }
     elseif ($Message -like '  Import failed*') { $ToDo.Add("FAILED: $($Message.Trim())") }
     elseif ($Message -like '  *restored*')     { $Restored.Add($Message.Trim()) }
+}
+
+# 'a, b and c' from a list (to-dos and tech notes)
+function Join-NoteList ($Items) {
+    $i = @($Items)
+    if ($i.Count -le 1) { "$i" } else { ($i[0..($i.Count - 2)] -join ', ') + ' and ' + $i[-1] }
 }
 
 # Logs, waits for the tech, then exits
@@ -188,6 +194,37 @@ function Add-Check ($Ok, $Text) {
     else     { Write-Host "    WARN  $Text" -ForegroundColor Yellow; $Readiness.Add($Text) }
 }
 
+# Default apps (browser, PDF, mail) the user picked; Windows protects these keys, so Konnect only compares them.
+# Newer builds keep the choice under UserChoiceLatest, older ones under UserChoice.
+function Get-AppFromProgId ($ProgId) {
+    if (-not $ProgId) { return '' }
+    switch -Regex ($ProgId) {
+        '^Chrome'           { return 'Google Chrome' }
+        '^MSEdge'           { return 'Microsoft Edge' }
+        '^Firefox'          { return 'Mozilla Firefox' }
+        '^Acrobat\.'        { return 'Adobe Acrobat' }
+        '^AcroExch\.'       { return 'Adobe Acrobat Reader' }
+        '^(Bluebeam|Revu)'  { return 'Bluebeam Revu' }
+        '^Outlook\.'        { return 'Outlook (classic)' }
+    }
+    $name = (Get-ItemProperty "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$ProgId\Application" -ErrorAction SilentlyContinue).ApplicationName
+    if ($name -and $name -notlike '@*') { $name } else { $ProgId }
+}
+function Get-DefaultApps ($Hive) {
+    $assoc = [ordered]@{
+        'browser'  = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http"
+        'PDF app'  = "$Hive\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf"
+        'mail app' = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto"
+    }
+    foreach ($t in $assoc.Keys) {
+        $progId = $null
+        foreach ($sub in 'UserChoiceLatest\ProgId', 'UserChoiceLatest', 'UserChoice') {
+            if (-not $progId) { $progId = (Get-ItemProperty "$($assoc[$t])\$sub" -ErrorAction SilentlyContinue).ProgId }
+        }
+        if ($progId) { [pscustomobject]@{ Type = $t; ProgId = $progId; App = Get-AppFromProgId $progId } }
+    }
+}
+
 # Installed apps on this machine (machine-wide and this user's per-user installs)
 $here = foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                           'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*',
@@ -223,6 +260,12 @@ function Find-AppMatch ($Name) {
     }
     $null
 }
+# Looser match for a different version: also drops a trailing whole number or year ("Snagit 13" and "Snagit 2024" both
+# become "snagit"; "AutoCAD 2023 - English" and "AutoCAD 2025 - English" match too). Report and pin check only; readiness and the install list stay on exact matches (Autodesk years matter).
+function Get-AppFamily ($Name) { ((Get-AppKey $Name) -replace '\b(19|20)\d\d\b', ' ' -replace '(\s+\d+)+$', '' -replace '\s+', ' ').Trim() }
+$hereFamily = @{}
+foreach ($n in @($here) + @($hereStore)) { $f = Get-AppFamily $n; if ($f.Length -ge 4 -and -not $hereFamily.ContainsKey($f)) { $hereFamily[$f] = $n } }
+function Find-AppOtherVersion ($Name) { $f = Get-AppFamily $Name; if ($f.Length -ge 4 -and $hereFamily.ContainsKey($f)) { $hereFamily[$f] } }
 
 Write-Host '  Readiness check:'
 
@@ -244,7 +287,7 @@ if (Test-Path "$in\Bluebeam") {
         $oldVers = @(Get-ChildItem "$in\Bluebeam\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name)
         $newVers = @(Get-ChildItem "$appRoam\Bluebeam Software\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name)
         if (-not $newVers.Count) { Add-Check $false 'Open Bluebeam Revu once (the sign-in screen is enough) and close it before restoring' }
-        elseif ($oldVers.Count -and -not ($oldVers | Where-Object { $newVers -contains $_ })) { Add-Check $false "Old machine has Revu $($oldVers -join ', ') settings; this machine has Revu $($newVers -join ', ') (Revu only reads its own version folder)" }
+        elseif ($oldVers.Count -and -not ($oldVers | Where-Object { $newVers -contains $_ })) { Add-Check $false "Source machine has Revu $($oldVers -join ', ') settings; this machine has Revu $($newVers -join ', ') (Revu only reads its own version folder)" }
         else { Add-Check $true 'Bluebeam Revu opened for this user' }
     }
 }
@@ -260,17 +303,31 @@ if (Test-Path "$in\OneDrive.csv") {
 if (Test-Path "$in\TaskBar") {
     $oldProfile = "C:\Users\$(Split-Path $in -Leaf)"
     $wsh = New-Object -ComObject WScript.Shell
+    # Old apps' install folders (zips from Kollect 1.2.0+), most specific first, to say which app a broken pin belonged to
+    $appDirs = @(if (Test-Path "$in\InstalledApps.csv") {
+        Import-Csv "$in\InstalledApps.csv" | Where-Object { $_.InstallPath -and ($_.InstallPath -split '\\').Count -ge 3 -and $_.InstallPath -notlike '*\Windows\*' } | ForEach-Object {
+            $dir = $_.InstallPath.TrimEnd('\')
+            if ($dir -like "$oldProfile\*") { $dir = $profilePath + $dir.Substring($oldProfile.Length) }
+            [pscustomobject]@{ Name = $_.DisplayName; Dir = "$dir\" }
+        } | Sort-Object { $_.Dir.Length } -Descending
+    })
     $pinList = foreach ($lnk in Get-ChildItem "$in\TaskBar\*.lnk" -ErrorAction SilentlyContinue) {
         $target = $wsh.CreateShortcut($lnk.FullName).TargetPath
         if ($target -like "$oldProfile\*") { $target = $profilePath + $target.Substring($oldProfile.Length) }
         [pscustomobject]@{
             Pin    = $lnk.BaseName
-            Status = if (-not $target) { 'Store or app pin' } elseif (Test-Path $target) { 'Found' } else { 'Not found (re-pin by hand)' }
+            Status = if (-not $target) { 'Store or app pin' } elseif (Test-Path $target) { 'Found' } else {
+                $owner = $appDirs | Where-Object { $target.StartsWith($_.Dir, 'OrdinalIgnoreCase') } | Select-Object -First 1
+                if (-not $owner) { 'Not found (re-pin by hand)' }
+                elseif (Find-AppMatch $owner.Name) { "Not found; $($owner.Name) is installed (re-pin)" }
+                elseif (Find-AppOtherVersion $owner.Name) { "Not found; $($owner.Name) is installed as a different version (re-pin)" }
+                else { "Not found; $($owner.Name) not installed" }
+            }
             Target = $target
         }
     }
     $brokenPins = @($pinList | Where-Object { $_.Status -like 'Not found*' } | ForEach-Object Pin)
-    Add-Check (-not $brokenPins) $(if ($brokenPins) { "$(@($brokenPins).Count) taskbar pins point to apps not installed: $($brokenPins -join ', ')" } else { 'Taskbar pin targets installed' })
+    Add-Check (-not $brokenPins) $(if ($brokenPins) { "$(@($brokenPins).Count) taskbar pins need re-pinning (see the pin list): $($brokenPins -join ', ')" } else { 'Taskbar pin targets installed' })
 }
 
 # Edge signed in (sync may merge with restored bookmarks)
@@ -283,14 +340,14 @@ if (Test-Path "$in\Edge") {
     Add-Check (-not $edgeSignedIn) 'Edge not signed in (if signed in, sync may duplicate restored bookmarks; consider skipping them)'
 }
 
-# External monitors: old machine vs this one (only useful if the monitors moved and are connected now)
+# External monitors: source machine vs this one (only useful if the monitors moved and are connected now)
 if (Test-Path "$in\Monitors.csv") {
     $internal = 'LVDS (internal)', 'DisplayPort (internal)', 'Internal panel'
     $oldExt = @(Import-Csv "$in\Monitors.csv" | Where-Object { $internal -notcontains $_.Connection })
     if ($oldExt.Count) {
         $newExt = @(Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue | Where-Object { @(6, 11, 2147483648) -notcontains [int64]$_.VideoOutputTechnology })
         $byConn = ($oldExt | Group-Object Connection | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
-        Add-Check ($newExt.Count -ge $oldExt.Count) "External monitors: old machine had $($oldExt.Count) ($byConn); $($newExt.Count) connected here"
+        Add-Check ($newExt.Count -ge $oldExt.Count) "External monitors: source machine had $($oldExt.Count) ($byConn); $($newExt.Count) connected here"
     }
 }
 
@@ -305,33 +362,38 @@ if (Test-Path "$in\AppInstall.csv") {
     }
     $appsToInstall = @($appPlan | Where-Object { -not (@($_.Installed -split '; ') | Where-Object { Find-AppMatch $_ }) })
     $names = $appsToInstall | ForEach-Object { if ($_.Action -eq 'Immy') { $_.ImmyName } else { $_.App } }
-    Add-Check (-not $appsToInstall.Count) $(if ($appsToInstall.Count) { "$($appsToInstall.Count) app(s) from the old machine still to install: $($names -join ', ')" } else { 'Apps flagged by Kollect are installed' })
+    Add-Check (-not $appsToInstall.Count) $(if ($appsToInstall.Count) { "$($appsToInstall.Count) app(s) from the source machine still to install: $($names -join ', ')" } else { 'Apps flagged by Kollect are installed' })
 }
 
-# Old machine's app list with status on this machine (Missing first; names differ between machines, so expect some noise)
+# Source machine's app list with status on this machine (Missing first; names differ between machines, so expect some noise)
 if (Test-Path "$in\InstalledApps.csv") {
     # Not needed: background components and Microsoft Store apps (mostly inbox apps the debloat removes on purpose)
-    $noiseRx    = '^(Teams Machine-Wide Installer|Microsoft Update Health Tools|Microsoft Visual C\+\+|Copilot$|Microsoft Search in Bing|Autodesk (Access|Identity Manager|Genuine Service)|BluebeamOCR|Microsoft Edge (Update|WebView2)|Photos$|DolbyLaboratories\.)'
+    $noiseRx    = '^(Teams Machine-Wide Installer|Microsoft Update Health Tools|Microsoft Visual C\+\+|Copilot$|Microsoft Search in Bing|Autodesk (Access|Identity Manager|Genuine Service)|BluebeamOCR|Microsoft Edge (Update|WebView2)|Photos$|DolbyLaboratories\.|Update for Windows|Security Update for|Windows 1[01] Installation Assistant|Microsoft\.SkypeApp$)'
+    # Hardware/OEM: drivers and vendor utilities tied to the source hardware (Store apps list a GUID publisher, so match their package names)
+    $oemRx      = '^(Dell|Intel|NVIDIA|Realtek|AMD|Advanced Micro Devices|HP|Hewlett|Lenovo|Synaptics|Waves|Conexant|ELAN|Cirrus|Xerox)\b'
+    $oemStoreRx = '^(DellInc\.|DB6EA5DB\.|AppUp\.|IntelCorp\.|NVIDIACorp\.|AD2F1837\.|E046963F\.|HONHAIPRECISION|MSWP\.|PortraitDisplays\.|XeroxCorp\.|RealtekSemiconductor|AdvancedMicroDevices|SynapticsIncorporated|WavesAudio|ELANMicroelectronics)'
     # Office registers under different names across versions ("Microsoft 365 Apps for enterprise", "Microsoft 365", "Microsoft Office")
     $officeHere = @($here) | Where-Object { $_ -match '^Microsoft (365|Office)\b' } | Select-Object -First 1
     $appStatus = Import-Csv "$in\InstalledApps.csv" | Where-Object { $_.DisplayName } | ForEach-Object {
         $match = Find-AppMatch $_.DisplayName
         if (-not $match -and $officeHere -and $_.DisplayName -match '^Microsoft (365|Office|OneNote)\b') { $match = $officeHere }
         $noise = ($_.Scope -eq 'Store' -and $_.Publisher -like 'CN=Microsoft*') -or $_.DisplayName -match $noiseRx
+        $oem   = $_.Publisher -match $oemRx -or ($_.Scope -eq 'Store' -and $_.DisplayName -match $oemStoreRx)
+        $other = if (-not $match) { Find-AppOtherVersion $_.DisplayName }
         [pscustomobject]@{
-            Status         = if ($match) { 'Installed' } elseif ($noise) { 'Not needed' } else { 'MISSING' }
+            Status         = if ($match) { 'Installed' } elseif ($noise) { 'Not needed' } elseif ($oem) { 'Hardware/OEM' } elseif ($other) { 'Installed (other version)' } else { 'MISSING' }
             Scope          = $_.Scope
             DisplayName    = $_.DisplayName
             OldVersion     = $_.DisplayVersion
             Publisher      = $_.Publisher
-            MatchedHereAs  = $match
+            MatchedHereAs  = if ($match) { $match } else { $other }
             InstallVia     = $installVia["$($_.DisplayName) $($_.DisplayVersion)".Trim()]
         }
     } | Sort-Object @{ e = { $_.Status -ne 'MISSING' } }, Scope, DisplayName
     $statusFile = "$Source\AppStatus_$(Split-Path $in -Leaf).csv"
     $appStatus | Export-Csv $statusFile -NoTypeInformation
     $missingCount = @($appStatus | Where-Object { $_.Status -eq 'MISSING' }).Count
-    Write-Host "    INFO  $missingCount of $(@($appStatus).Count) apps from the old machine not found here (see $statusFile)" -ForegroundColor Cyan
+    Write-Host "    INFO  $missingCount of $(@($appStatus).Count) apps from the source machine not found here (see $statusFile)" -ForegroundColor Cyan
 }
 Write-Host ''
 
@@ -344,25 +406,25 @@ $items = (Get-ChildItem $in | Select-Object -ExpandProperty Name) -join ', '
 $src = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
 $sameAccount = [bool]($src.Sid -and $src.Sid -eq $sid)
 
-Write-Host "  Source (old user):  $sourceName"
+Write-Host "  Source user:        $sourceName"
 Write-Host "  Target account:     $account"
 Write-Host "  Target profile:     $profilePath"
 Write-Host "  Items found:        $items"
 if ($src.Sid) {
-    if ($sameAccount) { Write-Host '  Account check:      Same account as the old machine (SID match)' -ForegroundColor Green }
+    if ($sameAccount) { Write-Host '  Account check:      Same account as the source machine (SID match)' -ForegroundColor Green }
     else { Write-Host '  Account check:      SID differs (expected for local accounts; for domain or Entra this is a different account)' -ForegroundColor Yellow }
 }
 Write-Host ''
 
-# Tech notes from the old machine (Notes_<user>.txt or Notes.txt next to the zip; # lines ignored)
+# Tech notes from the source machine (Notes_<user>.txt or Notes.txt next to the zip; # lines ignored)
 $notesFile = @("$Source\Notes_$sourceName.txt", "$Source\Notes.txt") | Where-Object { Test-Path $_ } | Select-Object -First 1
 $Notes = @()
-# Heads up items from Kollect (old machine)
+# Heads up items from Kollect (source machine)
 $HeadsUp = @()
 if (Test-Path "$in\HeadsUp.txt") { $HeadsUp = @(Get-Content "$in\HeadsUp.txt" | Where-Object { $_.Trim() }) }
 if ($notesFile) { $Notes = @(Get-Content $notesFile | ForEach-Object { $_.Trim() } | Where-Object { $_ -and -not $_.StartsWith('#') }) }
 if ($Notes.Count) {
-    Write-Host '  Tech notes from the old machine:' -ForegroundColor Yellow
+    Write-Host '  Tech notes from the source machine:' -ForegroundColor Yellow
     $Notes | ForEach-Object { Write-Host "    - $_" -ForegroundColor Yellow }
     Write-Host ''
 }
@@ -596,8 +658,17 @@ if (Test-Path "$in\Bluebeam") {
         New-Item $dest -ItemType Directory -Force | Out-Null
         Copy-Item "$($_.FullName)\*" $dest -Recurse -Force
     }
-    Write-Log '  Bluebeam settings restored'
-    Write-Log '  MANUAL: Bluebeam: open Revu, confirm the active profile (Revu > Profiles) and tool sets'
+    # Newer Revu doesn't read an older version's folder, so a major upgrade (e.g. 20 to 21) needs an import in Revu
+    $bbOld = @(Get-ChildItem "$in\Bluebeam\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name | Sort-Object { [int]$_ })
+    $bbNew = @(Get-ChildItem "$appRoam\Bluebeam Software\Revu" -Directory -ErrorAction SilentlyContinue | Where-Object { $_.Name -match '^\d+$' } | ForEach-Object Name | Sort-Object { [int]$_ })
+    if ($bbOld.Count -and $bbNew.Count -and [int]$bbNew[-1] -gt [int]$bbOld[-1]) {
+        $from = $bbOld[-1]; $to = $bbNew[-1]
+        Write-Log "  Bluebeam settings copied (Revu $from folder; Revu $to does not read it)"
+        Write-Log "  MANUAL: Bluebeam upgraded from Revu $from to $to. In Revu, Profiles > Manage Profiles > Import the .bpx files from $appRoam\Bluebeam Software\Revu\$from, then Tool Chest > Manage Tool Sets > Import the .btx files from the same folder"
+    } else {
+        Write-Log '  Bluebeam settings restored'
+        Write-Log '  MANUAL: Bluebeam: open Revu, confirm the active profile (Revu > Profiles) and tool sets'
+    }
 }
 
 # Autodesk (not restored automatically)
@@ -609,7 +680,7 @@ if (Test-Path "$in\Autodesk") {
 if (Test-Path "$in\Sage300\SharedDataPath.txt") {
     $sageOld = Get-Content "$in\Sage300\SharedDataPath.txt" -Raw
     if (Test-Path "$in\Sage300\USER") {
-        Write-Log "  MANUAL: Sage 300 shared data was local on the old machine ($($sageOld.Trim())). Screen settings backed up in $in\Sage300\USER; copy the user's folder into the new shared data USER folder after workstation setup"
+        Write-Log "  MANUAL: Sage 300 shared data was local on the source machine ($($sageOld.Trim())). Screen settings backed up in $in\Sage300\USER; copy the user's folder into the new shared data USER folder after workstation setup"
     } else {
         Write-Log "  MANUAL: Sage 300 shared data is on the server ($($sageOld.Trim())). Point workstation setup at the same path and screen settings follow automatically"
     }
@@ -635,10 +706,28 @@ if (Test-Path "$in\OfficeUI") {
 # Force-kill Explorer so it reloads pins without saving its current state; Winlogon restarts it
 Stop-Process -Name explorer -Force -ErrorAction SilentlyContinue
 
+# Default apps: the source machine's choices vs this user's (no choice here = Windows default, Edge for browser and PDF)
+if (Test-Path "$in\DefaultApps.csv") {
+    $defNow = @{ 'browser' = 'Microsoft Edge'; 'PDF app' = 'Microsoft Edge' }
+    foreach ($d in Get-DefaultApps $hive) { $defNow[$d.Type] = $d.App }
+    foreach ($d in Import-Csv "$in\DefaultApps.csv" | Where-Object { $_.App }) {
+        if ($defNow[$d.Type] -ne $d.App) {
+            Write-Log "  MANUAL: Set the default $($d.Type) to $($d.App) (Settings > Apps > Default apps); currently $(if ($defNow[$d.Type]) { $defNow[$d.Type] } else { 'not set' })"
+        }
+    }
+}
+
 Write-Log "  MANUAL: Review InstalledApps.csv, Printers.csv, Scanners.csv, Monitors.csv, MappedDrives.csv, VPN.csv, Outlook.csv, Folders.csv, OneDrive.csv, SharePoint.csv, WiFi.csv and Extensions.csv in $in"
-Write-Log '  MANUAL: Sign out and back in to apply mapped drives, wallpaper, theme and fonts'
+# Only what was restored here needs a sign-out to apply
+$signOut = @(
+    if ($Restored -contains 'Mapped drives restored') { 'mapped drives' }
+    if ($Restored -contains 'Wallpaper restored') { 'wallpaper' }
+    if ($Restored -match '^Settings restored: (Personalize|Accent|DWM)$') { 'theme' }
+    if ($Restored -contains 'Per-user fonts restored') { 'fonts' }
+)
+if ($signOut) { Write-Log "  MANUAL: Sign out and back in to apply $(Join-NoteList $signOut)" }
 if (-not $Notes.Count) {
-    Write-Log '  MANUAL: No notes file found. Third Wall / AutoElevate: recreate any exceptions or rules this user had on the old device, if needed'
+    Write-Log '  MANUAL: No notes file found. Third Wall / AutoElevate: recreate any exceptions or rules this user had on the source machine, if needed'
 }
 Write-Log 'Restore complete'
 
@@ -648,7 +737,7 @@ $summary = @(
     "KIT Migration Restore Summary (Konnect v$KitVersion)"
     "Date:            $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
     "Computer:        $([System.Net.Dns]::GetHostName())"
-    "Source (old):    $sourceName"
+    "Source user:     $sourceName"
     "Target account:  $account"
     "Target profile:  $profilePath"
     ''
@@ -667,18 +756,14 @@ $summary = @(
 $summary | Set-Content $summaryFile
 
 # ---- Tech notes for the ticket ----
-# Profile name goes in brackets for the tech to swap for the user's name. Apps are the old machine's apps now
-# installed here, minus our agents and Windows/Office built-ins. Extensions come from the old machine's list.
-function Join-NoteList ($Items) {
-    $i = @($Items)
-    if ($i.Count -le 1) { "$i" } else { ($i[0..($i.Count - 2)] -join ', ') + ' and ' + $i[-1] }
-}
+# Profile name goes in brackets for the tech to swap for the user's name. Apps are the source machine's apps now
+# installed here, minus our agents and Windows/Office built-ins. Extensions come from the source machine's list.
 $dot    = [char]0x2022
 $who    = "[$($targetName -replace '\..*$')]"
 $srcInfo = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
 $oldPc  = if ($srcInfo.Computer) { $srcInfo.Computer } else { '[OLD WORKSTATION]' }
 $noteAppSkipRx = '^(ScreenConnect|Sentinel Agent|Archon Agent|AutoElevate|Liongard|Backup Manager|Timus|ZTAC|Third Wall|Blumira|BeachheadSecure|Mailprotector|ImmyBot|ConnectWise|Printer Installer Client|EZ Deploy|Microsoft (Edge|OneDrive|365|Office|OneNote|Teams|Windows Desktop Runtime|\.NET|Visual C|Update Health)|Aplicaciones de Microsoft 365)'
-$noteApps = @($appStatus | Where-Object { $_.Status -eq 'Installed' -and $_.Scope -ne 'Store' -and $_.DisplayName -notmatch $noteAppSkipRx -and $_.MatchedHereAs -notmatch $noteAppSkipRx } |
+$noteApps = @($appStatus | Where-Object { $_.Status -like 'Installed*' -and $_.Scope -ne 'Store' -and $_.DisplayName -notmatch $noteAppSkipRx -and $_.MatchedHereAs -notmatch $noteAppSkipRx } |
     ForEach-Object { ($_.MatchedHereAs -replace '\((x64|x86|64-bit|32-bit)\)|\b(x64|x86)\b', '' -replace '\s+v?\d+(\.\d+)+$', '' -replace '\s{2,}', ' ').Trim() } |
     Select-Object -Unique)
 # Generic extensions, plus ones we don't list in client-visible notes (CyberSight)
@@ -732,7 +817,7 @@ $techNotes | Set-Content $techNotesFile -Encoding UTF8
 # HTML report
 $rBody  = "<h1>Konnect: $(ConvertTo-HtmlText $sourceName) to $(ConvertTo-HtmlText $account)</h1>"
 $src = if (Test-Path "$in\Source.csv") { Import-Csv "$in\Source.csv" | Select-Object -First 1 }
-$fromText = if ($src) { "From: $($src.Computer), collected $($src.Collected)$(if ($src.KollectVersion) { " (Kollect v$($src.KollectVersion))" }) | " } else { '' }
+$fromText = if ($src) { "Source: $($src.Computer), collected $($src.Collected)$(if ($src.KollectVersion) { " (Kollect v$($src.KollectVersion))" }) | " } else { '' }
 $fromText = "Konnect v$KitVersion | $fromText"
 $rBody += "<p class=""meta"">$(ConvertTo-HtmlText $fromText)Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Profile: $(ConvertTo-HtmlText $profilePath) | Restored: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
 if (Test-Path "$in\Kollect_$sourceName.html") { $rBody += "<p><a href=""$(ConvertTo-HtmlText "$sourceName/Kollect_$sourceName.html")"">Original Kollect report</a></p>" }
@@ -746,15 +831,17 @@ if ($appsToInstall | Where-Object { $_.Action -eq 'Immy' }) {
 $rBody += '<h2>Restored</h2>' + (ConvertTo-HtmlList $Restored)
 $rBody += '<h2>Skipped (tech choice or OFF by default)</h2>' + (ConvertTo-HtmlList $Skipped)
 if ($pinList) {
-    $rBody += '<h2>Taskbar pins from the old machine</h2><p class="meta">Order is not recorded; pins marked Not found need re-pinning by hand.</p>'
+    $rBody += '<h2>Taskbar pins from the source machine</h2><p class="meta">Order is not recorded; pins marked Not found need re-pinning by hand.</p>'
     $rBody += (($pinList | Sort-Object Status, Pin | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>([^<]*)</td><td>Not found', '<tr class="missing"><td>$1</td><td>Not found'
 }
 if ($appStatus) {
     $missingN = @($appStatus | Where-Object { $_.Status -eq 'MISSING' }).Count
     $hiddenN  = @($appStatus | Where-Object { $_.Status -eq 'Not needed' }).Count
-    $rBody += "<h2>Apps from the old machine ($missingN missing)</h2>"
+    $rBody += "<h2>Apps from the source machine ($missingN missing)</h2>"
     if ($hiddenN) { $rBody += "<p class=""meta"">$hiddenN background components and Microsoft Store apps not listed (see $(ConvertTo-HtmlText (Split-Path $statusFile -Leaf)))</p>" }
-    $rBody += ((@($appStatus | Where-Object { $_.Status -ne 'Not needed' }) | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>MISSING</td>', '<tr class="missing"><td>MISSING</td>'
+    $rBody += ((@($appStatus | Where-Object { $_.Status -notin 'Not needed', 'Hardware/OEM' }) | ConvertTo-Html -Fragment) -join '') -replace '<tr><td>MISSING</td>', '<tr class="missing"><td>MISSING</td>'
+    $oemRows = @($appStatus | Where-Object { $_.Status -eq 'Hardware/OEM' })
+    if ($oemRows.Count) { $rBody += ConvertTo-HtmlSection 'Hardware and OEM software from the source machine (not compared; tied to the source hardware)' ($oemRows | Select-Object Scope, DisplayName, OldVersion, Publisher) }
 }
 $reportFile = "$Source\Konnect_$sourceName.html"
 New-HtmlPage "Konnect - $sourceName" $rBody | Set-Content $reportFile -Encoding UTF8
