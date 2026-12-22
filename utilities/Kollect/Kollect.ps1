@@ -1,9 +1,6 @@
 # Kollect.ps1 (KIT Migration Collect)
 # Collects QOL settings for every user profile on the machine.
-# Runs as SYSTEM (Backstage or Automate). Output: C:\ProgramData\Automation\Kollect\<profile folder name>\
-
-# Release number, shared with Konnect.ps1; bump both and publish a GitHub release on every change
-$KitVersion = '1.2.2'
+# Runs as SYSTEM (Automate). Output: C:\temp\Kollect\<profile folder name>\
 
 # Relaunch in 64-bit PowerShell if started from a 32-bit host (e.g. a 32-bit RMM agent)
 if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProcess) {
@@ -11,7 +8,7 @@ if ([Environment]::Is64BitOperatingSystem -and -not [Environment]::Is64BitProces
     exit $LASTEXITCODE
 }
 
-$OutRoot = 'C:\ProgramData\Automation\Kollect'
+$OutRoot = 'C:\temp\Kollect'
 
 # Profiles to skip, by profile folder name under C:\Users (not case-sensitive)
 # Wildcards allowed (e.g. '~*aeadmin*' matches AutoElevate's temporary admin profiles)
@@ -19,7 +16,6 @@ $ExcludeUsers = @(
     '~*aeadmin*'
     'defaultuser*'
     'WDAGUtilityAccount'
-    'WsiAccount'
     'keenadmin*'
     'svc_automate*'
     'administrator*'
@@ -31,7 +27,7 @@ function Test-Excluded ($Name) { [bool]($ExcludeUsers | Where-Object { $Name -li
 New-Item -Path $OutRoot -ItemType Directory -Force | Out-Null
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
-# Manual checks to do on the source machine before it is retired (written into each user's folder and the log)
+# Manual checks to do on the OLD machine before it is retired (written into each user's folder and the log)
 $ComputerName = [System.Net.Dns]::GetHostName()
 $ToDoBeforeRetire = @(
     'Third Wall: check for exceptions for this user/device and record them in the Notes file before retiring it'
@@ -63,61 +59,6 @@ function Write-Log ($Message) {
     Add-Content -Path "$OutRoot\Collect.log" -Value $line
 }
 
-# Banner only when someone is watching (Backstage console); skipped when Automate runs it unattended
-if ([Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
-    $Host.UI.RawUI.BackgroundColor = 'Black'
-    Clear-Host
-    # Letters stored as plain placeholders (# = | [ ] { }) and swapped for box-drawing characters when printed,
-    # so this file stays plain ASCII for PowerShell 5.1
-    $banner = @'
-##]  ##] ######] ##]     ##]     #######] ######]########]
-##| ##[}##[===##]##|     ##|     ##[====}##[====}{==##[==}
-#####[} ##|   ##|##|     ##|     #####]  ##|        ##|
-##[=##] ##|   ##|##|     ##|     ##[==}  ##|        ##|
-##|  ##]{######[}#######]#######]#######]{######]   ##|
-{=}  {=} {=====} {======}{======}{======} {=====}   {=}
-'@
-    $boxMap = @{ '#' = 0x2588; '=' = 0x2550; '|' = 0x2551; '[' = 0x2554; ']' = 0x2557; '{' = 0x255A; '}' = 0x255D }
-    foreach ($k in $boxMap.Keys) { $banner = $banner.Replace($k, [string][char]$boxMap[$k]) }
-    $bLines  = @('') + ($banner -split "`r?`n")
-    $bWidth  = ($bLines | Measure-Object Length -Maximum).Maximum
-    $tagline = "KIT Profile Migration Assistant  |  Snapshot  |  v$KitVersion"
-    $bLines += '', ((' ' * [math]::Max(0, [int](($bWidth - $tagline.Length) / 2))) + $tagline), ''
-    $esc = [char]27
-    foreach ($l in $bLines) {
-        if ($Host.UI.SupportsVirtualTerminal) { Write-Host "  $esc[38;2;255;130;0m$l$esc[0m" }
-        else { Write-Host "  $l" -ForegroundColor DarkYellow }
-    }
-}
-Write-Log "KIT Migration Collect v$KitVersion on $ComputerName"
-
-# Reads the VPN entries (Type=2) from a rasphone.pbk phonebook; Lines keeps each raw section for restore
-function Get-VpnEntries ($Path) {
-    if (-not (Test-Path $Path)) { return @() }
-    $entries = @(); $cur = $null
-    foreach ($line in Get-Content $Path) {
-        if ($line -match '^\[(.+)\]$') {
-            if ($cur) { $entries += $cur }
-            $cur = [pscustomobject]@{ Name = $Matches[1]; Lines = @($line); Fields = @{} }
-        } elseif ($cur) {
-            $cur.Lines += $line
-            if ($line -match '^([^=]+)=(.*)$' -and -not $cur.Fields.ContainsKey($Matches[1])) { $cur.Fields[$Matches[1]] = $Matches[2] }
-        }
-    }
-    if ($cur) { $entries += $cur }
-    $types = @{ '1' = 'PPTP'; '2' = 'PPTP'; '3' = 'L2TP'; '4' = 'L2TP'; '5' = 'SSTP'; '6' = 'SSTP'; '7' = 'IKEv2'; '8' = 'IKEv2'; '14' = 'IKEv2' }
-    $entries | Where-Object { $_.Fields['Type'] -eq '2' } | ForEach-Object {
-        $s = "$($_.Fields['VpnStrategy'])"
-        $_ | Add-Member Server $_.Fields['PhoneNumber'] -PassThru | Add-Member VpnType $(if ($types.ContainsKey($s)) { $types[$s] } else { 'Automatic' }) -PassThru
-    }
-}
-
-# Copies an app's settings folder with robocopy: locked files are skipped instead of erroring (the app may be open),
-# and embedded browser caches (WebView2) are left out, since they are large and rebuilt by the app
-function Copy-AppSettings ($From, $To) {
-    robocopy $From $To /E /R:0 /W:0 /XJ /XD .WebView2 EBWebView WebCache GPUCache 'Code Cache' /NFL /NDL /NJH /NJS /NP | Out-Null
-}
-
 # Exports a key under the user's hive and swaps the SID for a placeholder so Restore can retarget it
 function Export-UserKey ($Sid, $SubKey, $File) {
     if (-not (Test-Path "Registry::HKEY_USERS\$Sid\$SubKey")) { return }
@@ -126,53 +67,11 @@ function Export-UserKey ($Sid, $SubKey, $File) {
 }
 
 # ---- Machine-wide data (gathered once) ----
-# App folder (reference for Konnect's pin check): InstallLocation, else the folder of DisplayIcon or
-# UninstallString. MSI and Windows Installer paths are skipped since they aren't the app's own folder.
-function Get-InstallPath ($App) {
-    if ($App.InstallLocation) { return $App.InstallLocation.Trim('" ').TrimEnd('\') }
-    foreach ($v in $App.DisplayIcon, $App.UninstallString) {
-        if (-not $v) { continue }
-        $file = if ($v -match '^"([^"]+)"') { $Matches[1] } else { ($v -split ',')[0] -replace '\s+/.*$', '' }
-        if ($file -match 'msiexec|\\Windows\\Installer\\') { continue }
-        if ($file -match '\.(exe|ico|dll)$') { return Split-Path $file }
-    }
-}
-# Default apps (browser, PDF, mail) the user picked; Windows protects these keys, so Konnect only compares them.
-# Newer builds keep the choice under UserChoiceLatest, older ones under UserChoice.
-function Get-AppFromProgId ($ProgId) {
-    if (-not $ProgId) { return '' }
-    switch -Regex ($ProgId) {
-        '^Chrome'           { return 'Google Chrome' }
-        '^MSEdge'           { return 'Microsoft Edge' }
-        '^Firefox'          { return 'Mozilla Firefox' }
-        '^Acrobat\.'        { return 'Adobe Acrobat' }
-        '^AcroExch\.'       { return 'Adobe Acrobat Reader' }
-        '^(Bluebeam|Revu)'  { return 'Bluebeam Revu' }
-        '^Outlook\.'        { return 'Outlook (classic)' }
-    }
-    $name = (Get-ItemProperty "Registry::HKEY_LOCAL_MACHINE\SOFTWARE\Classes\$ProgId\Application" -ErrorAction SilentlyContinue).ApplicationName
-    if ($name -and $name -notlike '@*') { $name } else { $ProgId }
-}
-function Get-DefaultApps ($Hive) {
-    $assoc = [ordered]@{
-        'browser'  = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http"
-        'PDF app'  = "$Hive\Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.pdf"
-        'mail app' = "$Hive\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\mailto"
-    }
-    foreach ($t in $assoc.Keys) {
-        $progId = $null
-        foreach ($sub in 'UserChoiceLatest\ProgId', 'UserChoiceLatest', 'UserChoice') {
-            if (-not $progId) { $progId = (Get-ItemProperty "$($assoc[$t])\$sub" -ErrorAction SilentlyContinue).ProgId }
-        }
-        if ($progId) { [pscustomobject]@{ Type = $t; ProgId = $progId; App = Get-AppFromProgId $progId } }
-    }
-}
-
 $machineApps = foreach ($path in 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\*',
                                  'HKLM:\SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall\*') {
     Get-ItemProperty -Path $path -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'Machine'}}, @{n='InstallPath';e={Get-InstallPath $_}}
+        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'Machine'}}
 }
 
 $ports = @{}
@@ -180,9 +79,8 @@ Get-PrinterPort -ErrorAction SilentlyContinue | ForEach-Object { $ports[$_.Name]
 $localPrinters = Get-Printer -ErrorAction SilentlyContinue
 
 # Monitors (machine-wide): model, serial, connection type, adapter
-# Keys are strings: the internal-panel code (0x80000000) doesn't fit a 32-bit signed integer
-$types = @{ '0'='VGA'; '4'='DVI'; '5'='HDMI'; '6'='LVDS (internal)'; '10'='DisplayPort'; '11'='DisplayPort (internal)'
-            '15'='Miracast (wireless)'; '16'='USB display'; '2147483648'='Internal panel' }
+$types = @{ 0='VGA'; 4='DVI'; 5='HDMI'; 6='LVDS (internal)'; 10='DisplayPort'; 11='DisplayPort (internal)'
+            15='Miracast (wireless)'; 16='USB display'; -2147483648='Internal panel' }
 $ids = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorID -ErrorAction SilentlyContinue
 $monitors = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionParams -ErrorAction SilentlyContinue | ForEach-Object {
     $c  = $_
@@ -190,8 +88,7 @@ $monitors = Get-CimInstance -Namespace root\wmi -ClassName WmiMonitorConnectionP
     $pnpId    = $c.InstanceName -replace '_\d+$', ''
     $parent   = (Get-PnpDeviceProperty -InstanceId $pnpId -KeyName 'DEVPKEY_Device_Parent' -ErrorAction SilentlyContinue).Data
     $adapter  = if ($parent) { (Get-PnpDevice -InstanceId $parent -ErrorAction SilentlyContinue).FriendlyName }
-    $vot      = "$($c.VideoOutputTechnology)"
-    $reported = if ($types.ContainsKey($vot)) { $types[$vot] } else { "Other ($vot)" }
+    $reported = if ($types.ContainsKey([int]$c.VideoOutputTechnology)) { $types[[int]$c.VideoOutputTechnology] } else { "Other ($($c.VideoOutputTechnology))" }
     $conn = $reported; $note = ''
     if ($parent -like 'USB\*' -or $adapter -match 'USB|DisplayLink') {
         $conn = 'USB'
@@ -223,70 +120,11 @@ $wifi = netsh wlan show profiles 2>$null | Select-String 'All User Profile\s+:\s
 $sageCfg    = Get-ItemProperty 'HKLM:\SOFTWARE\WOW6432Node\ACCPAC International, Inc.\ACCPAC\Configuration' -ErrorAction SilentlyContinue
 $sageShared = if ($sageCfg) { ($sageCfg.PSObject.Properties | Where-Object { $_.Name -like 'Shared*Data' } | Select-Object -First 1).Value }
 
-# App install list from the repo (which apps install via ImmyBot, Automate or manually); section skipped if unavailable
-$AppListUrl = 'https://raw.githubusercontent.com/keenits/automation/main/utilities/Kollect/ImmyApps.csv'
-[Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-try   { $appList = @((Invoke-WebRequest "$AppListUrl`?t=$(Get-Date -Format yyyyMMddHHmmss)" -UseBasicParsing -ErrorAction Stop).Content | ConvertFrom-Csv) }
-catch { $appList = $null; Write-Log "WARNING: could not download the app list ($AppListUrl); app install section skipped" }
-
-# Matches a user's installed apps against the app list and picks the ImmyBot entry (by year or version where needed)
-function Get-AppInstallPlan ($Apps) {
-    $rows = foreach ($a in $appList) {
-        foreach ($i in $Apps) {
-            $m = [regex]::Match("$($i.DisplayName)", $a.MatchPattern)
-            if (-not $m.Success) { continue }
-            $action = $a.Action; $immy = $a.ImmyName; $notes = $a.Notes
-            if ($a.VersionFrom) {
-                $v = if ($a.VersionFrom -eq 'Name') { $m.Groups[$m.Groups.Count - 1].Value } else { ("$($i.DisplayVersion)" -split '\.')[0] }
-                if ($a.VersionMap) {
-                    $map = @{}; foreach ($pair in $a.VersionMap -split ';') { $k, $val = $pair -split '=', 2; $map[$k] = $val }
-                    $v = if ($map.ContainsKey("$v")) { $map["$v"] } else { '' }
-                }
-                $immy = $a.ImmyName -split ';' | Where-Object { $v -and $_ -like "* $v" } | Select-Object -First 1
-                if (-not $immy) { $action = 'Manual'; $notes = (@('This version is not in ImmyBot') + @($a.Notes | Where-Object { $_ })) -join '. ' }
-            }
-            $url = if ($action -eq 'Manual') { $a.DownloadUrl } else { '' }
-            [pscustomobject]@{ App = $a.App; Installed = "$($i.DisplayName) $($i.DisplayVersion)".Trim(); Action = $action; ImmyName = $immy; Notes = $notes; DownloadUrl = $url }
-        }
-    }
-    # One row per app to install (an app can be listed under machine and user scope)
-    $rows | Group-Object Action, App, ImmyName | ForEach-Object {
-        $f = $_.Group[0]
-        [pscustomobject]@{ App = $f.App; Installed = (@($_.Group.Installed) | Sort-Object -Unique) -join '; '; Action = $f.Action; ImmyName = $f.ImmyName; Notes = $f.Notes; DownloadUrl = $f.DownloadUrl }
-    } | Sort-Object Action, App, ImmyName
-}
-
 # ---- User profiles (domain S-1-5-21 and Entra S-1-12-1) ----
 $profiles = Get-ChildItem 'HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList' |
     Where-Object { $_.PSChildName -match '^S-1-(5-21|12-1)-[\d-]+$' } |
     ForEach-Object { [pscustomobject]@{ Sid = $_.PSChildName; Path = $_.GetValue('ProfileImagePath') } } |
     Where-Object { $_.Path -and (Test-Path $_.Path) -and -not (Test-Excluded (Split-Path $_.Path -Leaf)) }
-
-# ---- Profile choice (interactive runs only; unattended runs collect every profile) ----
-$profiles = @($profiles)
-if ($profiles.Count -gt 1 -and [Environment]::UserInteractive -and $Host.Name -eq 'ConsoleHost') {
-    $wmi = @{}
-    Get-CimInstance Win32_UserProfile -ErrorAction SilentlyContinue | ForEach-Object { $wmi[$_.SID] = $_ }
-    Write-Host ''
-    Write-Host '  Profiles found:'
-    for ($i = 0; $i -lt $profiles.Count; $i++) {
-        $w    = $wmi[$profiles[$i].Sid]
-        $last = if ($w.LastUseTime) { $w.LastUseTime.ToString('yyyy-MM-dd') } else { 'unknown' }
-        Write-Host ("    {0}. {1,-24} last used {2}{3}" -f ($i + 1), (Split-Path $profiles[$i].Path -Leaf), $last, $(if ($w.Loaded) { '   (signed in)' }))
-    }
-    do {
-        $answer = Read-Host 'Enter numbers to collect (e.g. 1,3), or press Enter for all'
-        $picks  = @($answer -split '[,\s]+' | Where-Object { $_ })
-        $valid  = -not ($picks | Where-Object { $_ -notmatch '^\d+$' -or [int]$_ -lt 1 -or [int]$_ -gt $profiles.Count })
-        if (-not $valid) { Write-Host '  Use numbers from the list, separated by commas.' -ForegroundColor Yellow }
-    } until ($valid)
-    if ($picks) {
-        $chosenSids = @($picks | ForEach-Object { $profiles[[int]$_ - 1].Sid } | Sort-Object -Unique)
-        foreach ($s in $profiles | Where-Object { $chosenSids -notcontains $_.Sid }) { Write-Log "Skipped by tech: $(Split-Path $s.Path -Leaf)" }
-        $profiles = @($profiles | Where-Object { $chosenSids -contains $_.Sid })
-    }
-    Write-Host ''
-}
 
 foreach ($p in $profiles) {
     $sid      = $p.Sid
@@ -310,16 +148,12 @@ foreach ($p in $profiles) {
     # Installed apps
     $userApps = Get-ItemProperty "$hive\Software\Microsoft\Windows\CurrentVersion\Uninstall\*" -ErrorAction SilentlyContinue |
         Where-Object { $_.DisplayName -and $_.SystemComponent -ne 1 } |
-        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'User'}}, @{n='InstallPath';e={Get-InstallPath $_}}
+        Select-Object DisplayName, DisplayVersion, Publisher, @{n='Scope';e={'User'}}
     $storeApps = $allStoreApps |
         Where-Object { $_.PackageUserInformation | Where-Object { "$_" -like "*$sid*" -and "$_" -like '*Installed*' } } |
-        Select-Object @{n='DisplayName';e={$_.Name}}, @{n='DisplayVersion';e={$_.Version}}, Publisher, @{n='Scope';e={'Store'}}, @{n='InstallPath';e={$_.InstallLocation}}
+        Select-Object @{n='DisplayName';e={$_.Name}}, @{n='DisplayVersion';e={$_.Version}}, Publisher, @{n='Scope';e={'Store'}}
     @($machineApps) + @($userApps) + @($storeApps) | Sort-Object Scope, DisplayName |
         Export-Csv "$out\InstalledApps.csv" -NoTypeInformation
-
-    # Default apps (reference for Konnect's to-do)
-    $defApps = @(Get-DefaultApps $hive)
-    if ($defApps) { $defApps | Export-Csv "$out\DefaultApps.csv" -NoTypeInformation }
 
     # Taskbar pins
     $tb = "$appRoam\Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar"
@@ -357,7 +191,7 @@ foreach ($p in $profiles) {
             $raw = $usf.GetValue($folderNames[$f], $null, 'DoNotExpandEnvironmentNames')
             if (-not $raw) { continue }
             $path  = $raw -ireplace '%USERPROFILE%', $p.Path
-            $files = if (Test-Path -LiteralPath $path) { Get-ChildItem -LiteralPath $path -Recurse -File -Force -ErrorAction SilentlyContinue }
+            $files = Get-ChildItem $path -Recurse -File -Force -ErrorAction SilentlyContinue
             [pscustomobject]@{
                 Folder   = $f
                 Path     = $path
@@ -407,26 +241,18 @@ foreach ($p in $profiles) {
     }
     if ($odRows) { $odRows | Export-Csv "$out\OneDrive.csv" -NoTypeInformation }
 
-    # SharePoint libraries synced through OneDrive: names, URL and IDs from OneDrive's settings files, so Konnect can re-add them (TenantAutoMount)
-    $scopeRx = '^libraryScope = \d+ \S+ \d+ "(?<site>[^"]*)" "(?<list>[^"]*)" (?<type>\d+) "(?<url>[^"]*)" "(?<tenant>[^"]*)" (?<siteId>[0-9a-f]{32}) (?<webId>[0-9a-f]{32}) (?<listId>[0-9a-f]{32}) \d+ "(?<path>[^"]*)"'
+    # SharePoint libraries synced through OneDrive (reference only; local paths, OneDrive root excluded)
     $spRows = foreach ($od in $odRows) {
-        $iniLines = Get-ChildItem "$appLocal\Microsoft\OneDrive\settings\$($od.Account)\*.ini" -ErrorAction SilentlyContinue | Get-Content -Encoding Unicode -ErrorAction SilentlyContinue
-        foreach ($line in $iniLines) {
-            if ($line -notmatch $scopeRx) { continue }
-            $m = $Matches.Clone()
-            if ($m.type -eq '2') { continue }   # type 2 is the user's own OneDrive
-            $ids = foreach ($k in 'siteId', 'webId', 'listId') { "$k=%7B$(([guid]$m[$k]).ToString())%7D" }
-            $url = [uri]::EscapeDataString($m.url) -replace '\.', '%2E' -replace '-', '%2D'
-            [pscustomobject]@{
-                Name      = "$($m.site) - $($m.list)"
-                WebUrl    = $m.url
-                LocalPath = $m.path
-                LibraryId = "tenantId=$($m.tenant)&$($ids -join '&')&webUrl=$url&version=1"
+        Get-ChildItem "$hive\Software\Microsoft\OneDrive\Accounts\$($od.Account)\Tenants" -ErrorAction SilentlyContinue | ForEach-Object {
+            $tenant = $_.PSChildName
+            foreach ($path in $_.GetValueNames()) {
+                if ($path -and $path -ne $od.Folder) {
+                    [pscustomobject]@{ Account = $od.Account; Tenant = $tenant; LocalPath = $path }
+                }
             }
         }
     }
-    $spRows = @($spRows | Sort-Object LibraryId -Unique)
-    if ($spRows.Count) { $spRows | Export-Csv "$out\SharePoint.csv" -NoTypeInformation }
+    if ($spRows) { $spRows | Export-Csv "$out\SharePoint.csv" -NoTypeInformation }
 
     # Wallpaper
     $wp = "$appRoam\Microsoft\Windows\Themes\TranscodedWallpaper"
@@ -550,7 +376,8 @@ foreach ($p in $profiles) {
     # Bluebeam Revu (profiles, tool sets, stamps on 21.10+; all version folders)
     $bb = "$appRoam\Bluebeam Software\Revu"
     if (Test-Path $bb) {
-        Copy-AppSettings $bb "$out\Bluebeam\Revu"
+        New-Item "$out\Bluebeam" -ItemType Directory -Force | Out-Null
+        Copy-Item $bb "$out\Bluebeam\Revu" -Recurse -Force
     }
     # Pre-21.10 / Revu 20 stamps live in ProgramData
     Get-ChildItem 'C:\ProgramData\Bluebeam Software\Bluebeam Revu\*\Stamps' -Directory -ErrorAction SilentlyContinue | ForEach-Object {
@@ -561,7 +388,7 @@ foreach ($p in $profiles) {
 
     # Autodesk (raw backup only; restore with Autodesk's Import Settings tool or manually)
     $adsk = "$appRoam\Autodesk"
-    if (Test-Path $adsk) { Copy-AppSettings $adsk "$out\Autodesk" }
+    if (Test-Path $adsk) { Copy-Item $adsk "$out\Autodesk" -Recurse -Force }
 
     # Sage 300 (record shared data path; back up USER folder only if shared data is local)
     if ($sageShared) {
@@ -575,17 +402,6 @@ foreach ($p in $profiles) {
     # Quick Access pins
     $qa = "$appRoam\Microsoft\Windows\Recent\AutomaticDestinations\f01b4d95cf55d32a.automaticDestinations-ms"
     if (Test-Path $qa) { Copy-Item $qa $out -Force }
-
-    # Windows VPN connections (phonebook entries only; saved credentials and pre-shared keys are not in these files)
-    $pbks = [ordered]@{ User = "$appRoam\Microsoft\Network\Connections\Pbk\rasphone.pbk"; AllUsers = 'C:\ProgramData\Microsoft\Network\Connections\Pbk\rasphone.pbk' }
-    $vpnRows = foreach ($scope in $pbks.Keys) {
-        $entries = @(Get-VpnEntries $pbks[$scope])
-        if (-not $entries.Count) { continue }
-        New-Item "$out\VPN" -ItemType Directory -Force | Out-Null
-        Copy-Item $pbks[$scope] "$out\VPN\$scope.pbk" -Force
-        foreach ($e in $entries) { [pscustomobject]@{ Name = $e.Name; Scope = $(if ($scope -eq 'User') { 'User' } else { 'All users' }); Type = $e.VpnType; Server = $e.Server } }
-    }
-    if ($vpnRows) { $vpnRows | Export-Csv "$out\VPN.csv" -NoTypeInformation }
 
     # Office ribbon / QAT customizations
     $officeUI = Get-ChildItem "$appLocal\Microsoft\Office\*.officeUI" -ErrorAction SilentlyContinue
@@ -606,41 +422,18 @@ foreach ($p in $profiles) {
         'Known folders'                   = 'Folders.csv'
         'Mapped drives'                   = 'MappedDrives.csv'
         'Wi-Fi networks'                  = 'WiFi.csv'
-        'VPN connections'                 = 'VPN.csv'
         'Browser extensions'              = 'Extensions.csv'
-        'Default apps'                    = 'DefaultApps.csv'
         'Per-user fonts'                  = 'Fonts.csv'
     }
     $lists = [ordered]@{}
     foreach ($k in $csvList.Keys) { $lists[$k] = if (Test-Path "$out\$($csvList[$k])") { @(Import-Csv "$out\$($csvList[$k])") } else { @() } }
-
-    # Apps to install on the target machine (only apps on the source machine that are on the app list)
-    $appHtml = '<h2>Apps to install on the target machine</h2>'
-    if ($null -eq $appList) {
-        $appHtml += '<p>App list unavailable when this ran; check Installed apps below.</p>'
-    } else {
-        $plan = @(Get-AppInstallPlan $lists['Installed apps'])
-        if ($plan.Count) { $plan | Export-Csv "$out\AppInstall.csv" -NoTypeInformation }
-        $fmt = { param($r, $name) "$name (source machine: $($r.Installed))" + $(if ($r.Notes) { ". $($r.Notes)" }) + $(if ($r.DownloadUrl) { ". Download: $($r.DownloadUrl)" }) }
-        $immyApps   = @($plan | Where-Object Action -eq 'Immy')
-        $autoApps   = @($plan | Where-Object Action -eq 'Automate')
-        $manualApps = @($plan | Where-Object Action -eq 'Manual')
-        if (-not $plan.Count) { $appHtml += '<p>No apps from the install list were found on this machine.</p>' }
-        if ($immyApps.Count) {
-            $appHtml += '<p><b>Available in ImmyBot:</b></p>' + (ConvertTo-HtmlList ($immyApps | ForEach-Object { & $fmt $_ $_.ImmyName }) '')
-            $appHtml += '<p>To install from ImmyBot:</p>' + '<ol><li>Go to ImmyBot &gt; Computers &gt; [target machine] &gt; Software tab.</li><li>Select the software from the dropdown list.</li><li>Leave any optional settings at their defaults.</li><li>Choose "Suppress Reboots", then hit Deploy.</li></ol>'
-        }
-        if ($autoApps.Count)   { $appHtml += '<p><b>Install through Automate:</b></p>' + (ConvertTo-HtmlList ($autoApps | ForEach-Object { & $fmt $_ $_.App }) '') }
-        if ($manualApps.Count) { $appHtml += '<p><b>Install manually (not in ImmyBot):</b></p>' + ((ConvertTo-HtmlList ($manualApps | ForEach-Object { & $fmt $_ $_.App }) '') -replace '(https?://[^\s<]+)', '<a href="$1" target="_blank">$1</a>') }
-        Write-Log "  Apps to install: $($immyApps.Count) via ImmyBot, $($autoApps.Count) via Automate, $($manualApps.Count) manually"
-    }
     $restoreItems = [ordered]@{
         'Taskbar pins' = 'TaskBar'; 'Quick Access pins' = 'f01b4d95cf55d32a.automaticDestinations-ms'
         'Theme / Explorer / desktop icons' = 'Settings'; 'Wallpaper' = 'Wallpaper.jpg'; 'Mapped drives' = 'Network.reg'
         'Edge bookmarks' = 'Edge'; 'Chrome bookmarks' = 'Chrome'; 'Firefox bookmarks' = 'Firefox'
         'Outlook signatures' = 'Signatures'; 'Office templates' = 'Templates'; 'Excel XLSTART' = 'XLSTART'
         'Office ribbon / QAT' = 'OfficeUI'; 'Teams backgrounds' = 'TeamsBackgrounds'; 'Bluebeam' = 'Bluebeam'
-        'Autodesk' = 'Autodesk'; 'Sage 300' = 'Sage300'; 'VPN connections' = 'VPN'
+        'Autodesk' = 'Autodesk'; 'Sage 300' = 'Sage300'
     }
     $restoreRows = foreach ($k in $restoreItems.Keys) {
         [pscustomobject]@{ Item = $k; Status = if (Test-Path "$out\$($restoreItems[$k])") { 'Collected' } else { 'Not found' } }
@@ -660,32 +453,29 @@ foreach ($p in $profiles) {
         ForEach-Object { "$($_.Name) ($($_.Browser))" } | Sort-Object -Unique)
     if ($pwm.Count) { $heads += "Password manager extension(s): $($pwm -join ', '). User will need to sign back in" }
     $mons = @($lists['Monitors'])
-    if (@($mons | Where-Object { 'LVDS (internal)', 'DisplayPort (internal)', 'Internal panel' -notcontains $_.Connection }).Count) {   # skip laptops with only their own screen
+    if ($mons.Count) {
         $byConn = ($mons | Group-Object Connection | ForEach-Object { "$($_.Count) $($_.Name)" }) -join ', '
         $heads += "$($mons.Count) monitor(s): $byConn"
     }
     $defPrn = @($lists['Printers'] | Where-Object { $_.Default -eq 'True' -and $_.Type -eq 'Local' })
     foreach ($dp in $defPrn) {
-        if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the target machine" }
+        if ($dp.Host) { $heads += "Default printer '$($dp.Name)' is a direct-IP printer ($($dp.Host)); re-add it on the new machine" }
         else          { $heads += "Default printer '$($dp.Name)' is locally attached (port $($dp.Port)); the device and driver need moving" }
     }
-    $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' -and $_.DisplayName -notmatch '^(Microsoft OneDrive|Photos)$' })   # these two always install per-user
+    $userApps = @($lists['Installed apps'] | Where-Object { $_.Scope -eq 'User' })
     if ($userApps.Count) {
         $heads += "$($userApps.Count) app(s) installed only for this user (reinstall under their account): " + (($userApps | Select-Object -ExpandProperty DisplayName) -join ', ')
     }
     if ($heads) { $heads | Set-Content "$out\HeadsUp.txt" }   # travels in the zip for Konnect
     if (-not $heads) { $heads = @('Nothing flagged') }
-    # Source machine and collection time (Konnect shows these in its report)
-    [pscustomobject]@{ Computer = $ComputerName; User = $user; Sid = $sid; Collected = (Get-Date -Format 'yyyy-MM-dd HH:mm'); KollectVersion = $KitVersion } | Export-Csv "$out\Source.csv" -NoTypeInformation
     $body  = "<h1>Kollect: $(ConvertTo-HtmlText $user)</h1>"
-    $body += "<p class=""meta"">Kollect v$KitVersion | Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
+    $body += "<p class=""meta"">Computer: $(ConvertTo-HtmlText ([System.Net.Dns]::GetHostName())) | Collected: $(Get-Date -Format 'yyyy-MM-dd HH:mm')</p>"
     $body += '<h2>To do before retiring this device</h2>' + (ConvertTo-HtmlList $ToDoBeforeRetire 'warn')
     $body += '<h2>Heads up</h2>' + (ConvertTo-HtmlList $heads 'warn')
-    $body += $appHtml
     $body += '<h2>At a glance</h2><p>' + (ConvertTo-HtmlText $counts) + '</p>'
     $body += '<h2>Collected for restore</h2>' + ((($restoreRows | ConvertTo-Html -Fragment) -join '') -replace '<td>Not found</td>', '<td class="notfound">Not found</td>')
     $body += '<h2>Reference lists</h2>'
-    foreach ($k in $lists.Keys) { $body += ConvertTo-HtmlSection $k @($lists[$k] | Select-Object * -ExcludeProperty InstallPath) }   # InstallPath stays in the CSV only
+    foreach ($k in $lists.Keys) { $body += ConvertTo-HtmlSection $k $lists[$k] }
     New-HtmlPage "Kollect - $user" $body | Set-Content "$out\Kollect_$user.html" -Encoding UTF8
 
     # Manual to-do list (travels in the zip)
@@ -707,7 +497,7 @@ foreach ($p in $profiles) {
             "#  1. Check Third Wall exceptions and AutoElevate rules ($ComputerName) for this user or device."
             '#  2. Write each one on its own line below this header. Anything else the next tech should'
             '#     know about this user''s setup can go here too.'
-            '#  3. Copy this file to C:\ProgramData\Automation\Kollect on the target machine, next to the zip.'
+            '#  3. Copy this file to C:\temp\Kollect on the new machine, next to the zip.'
             '#'
             '# Lines starting with # (like these) are instructions and are ignored.'
             '# Every other line shows up as a to-do item in the Konnect summary and report.'
@@ -722,3 +512,5 @@ foreach ($p in $profiles) {
 }
 
 Write-Log 'Collect complete'
+Write-Log 'TO DO before retiring this device:'
+$ToDoBeforeRetire | ForEach-Object { Write-Log "  - $_" }
